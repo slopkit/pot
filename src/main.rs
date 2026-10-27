@@ -1,8 +1,10 @@
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{bail, Result};
 use clap::Parser;
 use pot::cli::{Args, Command};
+use pot::config::Manifest;
 
 fn main() -> ExitCode {
     match run() {
@@ -20,13 +22,40 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let args = Args::parse();
-    let name = match &args.command {
-        Command::Up { .. } => "up",
-        Command::Down { .. } => "down",
-        Command::Status { .. } => "status",
-        Command::Clean { .. } => "clean",
-        Command::Ci { .. } => "ci",
-        Command::Ls => "ls",
-    };
-    bail!("{name} is not implemented")
+    match args.command {
+        Command::Up {
+            profile,
+            thread,
+            branch,
+            base,
+            dry_run,
+        } => pot::up::up(
+            &manifest()?,
+            &profile,
+            thread.as_deref(),
+            branch.as_deref(),
+            base.as_deref(),
+            dry_run,
+            &pot::exec::SystemRunner,
+            &pot::exec::SystemExec,
+        ),
+        Command::Down { profile, thread } => pot::down::down(
+            &manifest()?,
+            &profile,
+            thread.as_deref(),
+            &pot::exec::SystemRunner,
+        ),
+        Command::Status { .. } => bail!("status is not implemented"),
+        Command::Clean { .. } => bail!("clean is not implemented"),
+        Command::Ci { .. } => bail!("ci is not implemented"),
+        Command::Ls => bail!("ls is not implemented"),
+    }
+}
+
+/// The manifest root: `POT_ROOT`, else walk up from the working directory.
+fn manifest() -> Result<Manifest> {
+    match std::env::var_os("POT_ROOT") {
+        Some(root) => Manifest::load(Path::new(&root)),
+        None => Manifest::discover(&std::env::current_dir()?),
+    }
 }

@@ -1,0 +1,156 @@
+//! The two subprocess boundaries: run-and-capture, and replace-the-process.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+use anyhow::{Context, Result};
+
+/// One subprocess invocation: argv, extra environment, working directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cmd {
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub cwd: Option<PathBuf>,
+}
+
+impl Cmd {
+    pub fn new(argv: Vec<String>) -> Cmd {
+        Cmd {
+            argv,
+            env: Vec::new(),
+            cwd: None,
+        }
+    }
+
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Cmd {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Cmd {
+        self.cwd = Some(cwd.into());
+        self
+    }
+
+    /// The command line as a human would type it.
+    pub fn display(&self) -> String {
+        shell_join(&self.argv)
+    }
+
+    fn command(&self) -> Result<Command> {
+        let (program, args) = self.argv.split_first().context("empty command line")?;
+        let mut command = Command::new(program);
+        command.args(args);
+        for (key, value) in &self.env {
+            command.env(key, value);
+        }
+        if let Some(cwd) = &self.cwd {
+            command.current_dir(cwd);
+        }
+        Ok(command)
+    }
+}
+
+/// A finished subprocess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    pub fn success(&self) -> bool {
+        self.status == 0
+    }
+
+    /// The last `lines` non-empty lines of stderr, for an error message.
+    pub fn stderr_tail(&self, lines: usize) -> String {
+        let all: Vec<&str> = self.stderr.lines().collect();
+        let tail: Vec<&str> = all.iter().rev().take(lines).rev().copied().collect();
+        tail.join("\n")
+    }
+}
+
+/// Run a command to completion and capture its output.
+pub trait Runner {
+    fn run(&self, cmd: &Cmd) -> Result<Output>;
+}
+
+/// Replace the current process with the command.
+pub trait Exec {
+    fn exec(&self, cmd: &Cmd) -> Result<()>;
+}
+
+/// Real subprocesses, capturing output.
+pub struct SystemRunner;
+
+impl Runner for SystemRunner {
+    fn run(&self, cmd: &Cmd) -> Result<Output> {
+        let output = cmd
+            .command()?
+            .output()
+            .with_context(|| format!("cannot run `{}`", cmd.display()))?;
+        Ok(Output {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+/// Real process replacement, so the child owns the terminal.
+pub struct SystemExec;
+
+#[cfg(unix)]
+impl Exec for SystemExec {
+    fn exec(&self, cmd: &Cmd) -> Result<()> {
+        use std::os::unix::process::CommandExt;
+
+        let error = cmd.command()?.exec();
+        Err(error).with_context(|| format!("cannot exec `{}`", cmd.display()))
+    }
+}
+
+#[cfg(not(unix))]
+impl Exec for SystemExec {
+    fn exec(&self, cmd: &Cmd) -> Result<()> {
+        let status = cmd
+            .command()?
+            .status()
+            .with_context(|| format!("cannot run `{}`", cmd.display()))?;
+        let code = status.code().unwrap_or(1);
+        std::process::exit(code);
+    }
+}
+
+/// The worktrunk executable: `POT_WT`, else `wt`.
+pub fn wt_bin() -> String {
+    std::env::var("POT_WT").unwrap_or_else(|_| "wt".to_string())
+}
+
+/// The devenv executable: `POT_DEVENV`, else `devenv`.
+pub fn devenv_bin() -> String {
+    std::env::var("POT_DEVENV").unwrap_or_else(|_| "devenv".to_string())
+}
+
+/// Quote one argument so the printed line can be pasted into a shell.
+pub fn shell_quote(arg: &str) -> String {
+    let safe = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c));
+    if safe {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', r#"'\''"#))
+    }
+}
+
+/// Quote a whole argv.
+pub fn shell_join(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
