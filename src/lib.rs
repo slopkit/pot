@@ -1,8 +1,12 @@
 pub mod argv;
+pub mod ci;
+pub mod clean;
 pub mod cli;
 pub mod config;
 pub mod down;
 pub mod exec;
+pub mod ls;
 pub mod plan;
 pub mod status;
+pub mod thread;
 pub mod up;

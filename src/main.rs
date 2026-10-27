@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::Parser;
 use pot::cli::{Args, Command};
 use pot::config::Manifest;
@@ -51,9 +51,19 @@ fn run() -> Result<()> {
             json,
             &pot::exec::SystemRunner,
         ),
-        Command::Clean { .. } => bail!("clean is not implemented"),
-        Command::Ci { .. } => bail!("ci is not implemented"),
-        Command::Ls => bail!("ls is not implemented"),
+        Command::Clean {
+            thread,
+            dry_run,
+            force,
+        } => pot::clean::clean(
+            &manifest()?,
+            &thread,
+            dry_run,
+            force,
+            &pot::exec::SystemRunner,
+        ),
+        Command::Ci { profile } => pot::ci::ci(&manifest()?, &profile, &pot::exec::SystemExec),
+        Command::Ls => pot::ls::ls(&manifest()?),
     }
 }
 

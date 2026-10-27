@@ -1,0 +1,48 @@
+mod helpers;
+
+use helpers::Stack;
+
+const MANIFEST: &str = r#"
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[repos.ui]
+url = "git@example.com:ui.git"
+
+[repos.api]
+url = "git@example.com:api.git"
+
+[profiles.chat]
+repos = ["rig", "ui"]
+
+[profiles.web]
+repos = ["ui", "api"]
+"#;
+
+#[test]
+fn ls_lists_profiles_and_threads_sorted() {
+    let stack = Stack::with_manifest(MANIFEST);
+    stack.thread("beta", &["ui"]);
+    stack.thread("alpha", &["rig", "ui"]);
+
+    let out = stack.pot(&["ls"]).output().expect("run pot");
+
+    assert!(
+        out.status.success(),
+        "ls: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let expected = "profiles:\n\
+                    \x20 chat  rig, ui\n\
+                    \x20 web  ui, api\n\
+                    threads:\n\
+                    \x20 alpha  2\n\
+                    \x20 beta  1\n";
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    assert!(stack.calls().is_empty(), "ls ran a subprocess");
+}

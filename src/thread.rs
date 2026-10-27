@@ -1,0 +1,195 @@
+//! A thread's state, derived from the directories on disk and
+//! `wt list --format=json`.
+//!
+//! There is no state file: a thread is the directories under `threads/`, and
+//! each repo's branch, dirtiness and divergence come from worktrunk. `status`
+//! prints these rows; `clean` decides from them.
+
+use std::fs;
+use std::path::PathBuf;
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::argv;
+use crate::config::{ConfigError, Manifest};
+use crate::exec::{self, Cmd, Runner};
+
+/// One repo's state inside a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub repo: String,
+    pub branch: String,
+    pub path: String,
+    pub modified: bool,
+    pub untracked: bool,
+    pub ahead: i64,
+    pub behind: i64,
+    pub dirty: bool,
+}
+
+/// True when `name` names one directory under `threads/`, not a path.
+pub fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
+}
+
+/// The requested thread, or every directory under `threads/`, sorted.
+pub fn names(m: &Manifest, thread: Option<&str>) -> Result<Vec<String>> {
+    match thread {
+        Some(name) => {
+            let dir = m.root.join("threads").join(name);
+            if !dir.is_dir() {
+                return Err(ConfigError::UnknownThread {
+                    name: name.to_string(),
+                }
+                .into());
+            }
+            Ok(vec![name.to_string()])
+        }
+        None => {
+            let mut names = Vec::new();
+            let dir = m.root.join("threads");
+            if dir.is_dir() {
+                for entry in fs::read_dir(&dir)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        names.push(entry.file_name().to_string_lossy().into_owned());
+                    }
+                }
+            }
+            names.sort();
+            Ok(names)
+        }
+    }
+}
+
+/// One row per manifest repo that has a directory in the thread.
+pub fn rows(m: &Manifest, thread: &str, runner: &dyn Runner) -> Result<Vec<Row>> {
+    let wt = exec::wt_bin();
+    let config = m.root.join(".pot/worktrunk.toml");
+    let thread_dir = m.root.join("threads").join(thread);
+    let mut rows = Vec::new();
+
+    for (repo, entry) in &m.repos {
+        let path = thread_dir.join(repo);
+        if !path.is_dir() {
+            continue;
+        }
+
+        let cmd = Cmd::new(argv::list_argv(&wt, &entry.clone, false))
+            .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
+        let output = runner.run(&cmd)?;
+        if !output.success() {
+            bail!(
+                "`{}` for repo '{repo}' in thread '{thread}' exited {}\n{}",
+                cmd.display(),
+                output.status,
+                output.stderr_tail(20)
+            );
+        }
+
+        let list: List = serde_json::from_str(&output.stdout).with_context(|| {
+            format!("cannot parse `wt list` output for repo '{repo}' in thread '{thread}'")
+        })?;
+
+        let Some(item) = list
+            .items
+            .into_iter()
+            .find(|item| item.worktree_path() == Some(path.clone()))
+        else {
+            continue;
+        };
+
+        let changes = item.changes();
+        let dirty = changes.staged
+            || changes.modified
+            || changes.untracked
+            || changes.renamed
+            || changes.deleted
+            || changes.conflicted.unwrap_or(false);
+        let branch = item.branch.clone().unwrap_or_else(|| "-".to_string());
+        let (ahead, behind) = (item.ahead(), item.behind());
+        rows.push(Row {
+            repo: repo.clone(),
+            branch,
+            path: path.display().to_string(),
+            modified: changes.modified,
+            untracked: changes.untracked,
+            ahead,
+            behind,
+            dirty,
+        });
+    }
+
+    Ok(rows)
+}
+
+#[derive(Debug, Deserialize)]
+struct List {
+    items: Vec<Item>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Item {
+    branch: Option<String>,
+    worktree: Option<Worktree>,
+    default_branch: Option<DefaultBranch>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Worktree {
+    path: String,
+    changes: Option<Changes>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+struct Changes {
+    #[serde(default)]
+    staged: bool,
+    #[serde(default)]
+    modified: bool,
+    #[serde(default)]
+    untracked: bool,
+    #[serde(default)]
+    renamed: bool,
+    #[serde(default)]
+    deleted: bool,
+    #[serde(default)]
+    conflicted: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DefaultBranch {
+    ahead: Option<i64>,
+    behind: Option<i64>,
+}
+
+impl Item {
+    fn worktree_path(&self) -> Option<PathBuf> {
+        self.worktree
+            .as_ref()
+            .map(|worktree| PathBuf::from(&worktree.path))
+    }
+
+    fn changes(&self) -> Changes {
+        self.worktree
+            .as_ref()
+            .and_then(|worktree| worktree.changes.as_ref())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn ahead(&self) -> i64 {
+        self.default_branch
+            .as_ref()
+            .and_then(|branch| branch.ahead)
+            .unwrap_or(0)
+    }
+
+    fn behind(&self) -> i64 {
+        self.default_branch
+            .as_ref()
+            .and_then(|branch| branch.behind)
+            .unwrap_or(0)
+    }
+}

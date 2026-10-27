@@ -1,108 +1,6 @@
 mod helpers;
 
-use std::path::Path;
-
-use helpers::Stack;
-use serde_json::json;
-
-/// The `worktree.changes` object of a schema-2 `wt list` item.
-#[derive(Clone, Copy)]
-struct Changes {
-    staged: bool,
-    modified: bool,
-    untracked: bool,
-    renamed: bool,
-    deleted: bool,
-    conflicted: bool,
-}
-
-impl Changes {
-    const CLEAN: Changes = Changes {
-        staged: false,
-        modified: false,
-        untracked: false,
-        renamed: false,
-        deleted: false,
-        conflicted: false,
-    };
-
-    const MODIFIED: Changes = Changes {
-        modified: true,
-        ..Changes::CLEAN
-    };
-
-    fn json(self) -> serde_json::Value {
-        json!({
-            "staged": self.staged,
-            "modified": self.modified,
-            "untracked": self.untracked,
-            "renamed": self.renamed,
-            "deleted": self.deleted,
-            "conflicted": self.conflicted,
-            "diff": {"added": 0, "deleted": 0},
-        })
-    }
-}
-
-/// A real `wt list --format=json` schema-2 payload: envelope with `schema`,
-/// `repo`, `collected`, `items`; the thread's worktree plus the main one.
-fn payload(clone: &Path, worktree: &Path, branch: &str, ahead: i64, changes: Changes) -> String {
-    let head = json!({
-        "sha": "74e3747ec6cd9934e785a27e0cb2d0c412145942",
-        "short_sha": "74e3747",
-        "subject": "init",
-        "committed_at": "2026-10-27T08:21:56Z",
-    });
-    json!({
-        "schema": 2,
-        "repo": {"default_branch": "main"},
-        "collected": {"ci": false, "summary": false},
-        "items": [
-            {
-                "branch": "main",
-                "head": head,
-                "worktree": {
-                    "path": clone.display().to_string(),
-                    "main": true,
-                    "current": true,
-                    "previous": true,
-                    "detached": false,
-                    "branch_mismatch": false,
-                    "duplicate_branch": false,
-                    "changes": Changes::CLEAN.json(),
-                },
-                "display": {"state": "is_main", "symbols": "^", "statusline": "main"},
-            },
-            {
-                "branch": branch,
-                "head": head,
-                "worktree": {
-                    "path": worktree.display().to_string(),
-                    "main": false,
-                    "current": false,
-                    "previous": false,
-                    "detached": false,
-                    "branch_mismatch": true,
-                    "duplicate_branch": false,
-                    "changes": changes.json(),
-                },
-                "default_branch": {
-                    "ahead": ahead,
-                    "behind": 0,
-                    "diff": {"added": 0, "deleted": 0},
-                    "orphan": false,
-                    "merge_conflicts": false,
-                },
-                "display": {
-                    "state": if ahead > 0 {"ahead"} else {"empty"},
-                    "symbols": if ahead > 0 {"↑"} else {"_"},
-                    "statusline": branch,
-                },
-            },
-        ],
-    })
-    .to_string()
-}
+use helpers::{list_payload, Changes, Stack};
 
 #[test]
 fn table_shows_a_dirty_ahead_worktree() {
@@ -114,7 +12,7 @@ fn table_shows_a_dirty_ahead_worktree() {
     let lists = stack.list_fixtures(&[
         (
             "rig",
-            payload(
+            list_payload(
                 &clone("rig"),
                 &worktree("rig"),
                 "stack/chat",
@@ -124,7 +22,7 @@ fn table_shows_a_dirty_ahead_worktree() {
         ),
         (
             "ui",
-            payload(
+            list_payload(
                 &clone("ui"),
                 &worktree("ui"),
                 "stack/chat",
@@ -162,7 +60,7 @@ fn a_worktree_missing_from_the_list_is_skipped() {
     let lists = stack.list_fixtures(&[
         (
             "rig",
-            payload(
+            list_payload(
                 &clone("rig"),
                 &worktree("rig"),
                 "stack/chat",
@@ -172,7 +70,7 @@ fn a_worktree_missing_from_the_list_is_skipped() {
         ),
         (
             "ui",
-            payload(
+            list_payload(
                 &clone("ui"),
                 &worktree("ui"),
                 "stack/chat",
@@ -210,7 +108,7 @@ fn malformed_list_json_exits_1_and_names_the_repo() {
     let lists = stack.list_fixtures(&[
         (
             "rig",
-            payload(
+            list_payload(
                 &clone("rig"),
                 &worktree("rig"),
                 "stack/chat",
@@ -244,7 +142,7 @@ fn no_argument_reports_every_thread_sorted() {
     let lists = stack.list_fixtures(&[
         (
             "rig",
-            payload(
+            list_payload(
                 &clone("rig"),
                 &root.join("threads/alpha/rig"),
                 "stack/alpha",
@@ -254,7 +152,7 @@ fn no_argument_reports_every_thread_sorted() {
         ),
         (
             "ui",
-            payload(
+            list_payload(
                 &clone("ui"),
                 &root.join("threads/beta/ui"),
                 "stack/beta",
@@ -292,7 +190,7 @@ fn a_failing_wt_list_exits_1_and_names_the_repo_and_thread() {
     stack.thread("chat", &["rig"]);
     let lists = stack.list_fixtures(&[(
         "rig",
-        payload(
+        list_payload(
             &root.join("repos/rig"),
             &root.join("threads/chat/rig"),
             "stack/chat",
@@ -321,7 +219,7 @@ fn a_null_conflict_flag_still_reports_dirty() {
     let clone = root.join("repos/ui");
     let worktree = root.join("threads/chat/ui");
     stack.thread("chat", &["ui"]);
-    let json = payload(&clone, &worktree, "stack/chat", 0, Changes::MODIFIED)
+    let json = list_payload(&clone, &worktree, "stack/chat", 0, Changes::MODIFIED)
         .replace(r#""conflicted":false"#, r#""conflicted":null"#);
     let lists = stack.list_fixtures(&[("ui", json)]);
 
@@ -369,7 +267,7 @@ fn json_emits_the_rows_as_one_array() {
     let lists = stack.list_fixtures(&[
         (
             "rig",
-            payload(
+            list_payload(
                 &clone("rig"),
                 &worktree("rig"),
                 "stack/chat",
@@ -379,7 +277,7 @@ fn json_emits_the_rows_as_one_array() {
         ),
         (
             "ui",
-            payload(
+            list_payload(
                 &clone("ui"),
                 &worktree("ui"),
                 "stack/chat",

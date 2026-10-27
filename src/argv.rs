@@ -41,10 +41,16 @@ pub fn switch_argv(
 
 /// `wt -C <clone> remove <branch> --force --force-delete --yes`
 pub fn remove_argv(wt: &str, w: &Worktree, branch: &str) -> Vec<String> {
+    remove_argv_for(wt, &w.clone, branch)
+}
+
+/// `wt -C <clone> remove <branch> --force --force-delete --yes`, from the
+/// clone path alone: `clean` reads the branch from a worktrunk row.
+pub fn remove_argv_for(wt: &str, clone: &Path, branch: &str) -> Vec<String> {
     vec![
         wt.to_string(),
         "-C".to_string(),
-        w.clone.display().to_string(),
+        clone.display().to_string(),
         "remove".to_string(),
         branch.to_string(),
         "--force".to_string(),
