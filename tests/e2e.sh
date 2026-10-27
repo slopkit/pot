@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+# Real end-to-end test: two throwaway git repos, real `wt`, real `devenv`.
+#
+# Not part of `cargo test`. Run from anywhere:
+#
+#     bash tests/e2e.sh
+#     E2E_DIR=/tmp/my-run bash tests/e2e.sh
+#
+# The stack root is removed on success and kept for inspection on failure.
+# Any Rust change must be driven by `cargo test`; this script only proves the
+# binary against the real subprocess boundaries.
+
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+E2E_DIR="${E2E_DIR:-/tmp/pot-e2e}"
+POT_BIN="$REPO_ROOT/target/debug/pot"
+UP_LOG="$E2E_DIR/pot-up.log"
+UP_PID=""
+STOPPED=0
+
+# Keep the run hermetic: no inherited executable overrides.
+unset POT_WT POT_DEVENV POT_ROOT
+
+missing=()
+for tool in wt devenv curl; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "skip: missing from PATH: ${missing[*]}"
+  exit 0
+fi
+
+# One `ok:` line per assertion.
+ok() { printf 'ok: %s\n' "$*"; }
+
+show_cmd() {
+  local out="" arg
+  for arg in "$@"; do
+    out+="$(printf '%q' "$arg") "
+  done
+  printf '%s' "${out% }"
+}
+
+# The failing command and its output, then out.
+die() {
+  printf 'FAIL: %s\n' "$*" >&2
+  if [ -s "$UP_LOG" ]; then
+    printf -- '--- %s (tail) ---\n' "$UP_LOG" >&2
+    tail -n 40 "$UP_LOG" >&2
+  fi
+  exit 1
+}
+
+# Run a command that must succeed; capture its combined output in LAST_OUT.
+LAST_OUT=""
+run() {
+  local desc="$1" status
+  shift
+  LAST_OUT="$("$@" 2>&1)"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    printf 'FAIL: %s\ncommand: %s\nexit: %s\noutput:\n%s\n' \
+      "$desc" "$(show_cmd "$@")" "$status" "$LAST_OUT" >&2
+    exit 1
+  fi
+  ok "$desc"
+}
+
+# Run a command that must fail with a given exit status; capture output.
+run_fails() {
+  local desc="$1" want="$2" status
+  shift 2
+  LAST_OUT="$("$@" 2>&1)"
+  status=$?
+  if [ "$status" -ne "$want" ]; then
+    printf 'FAIL: %s\ncommand: %s\nexit: %s (wanted %s)\noutput:\n%s\n' \
+      "$desc" "$(show_cmd "$@")" "$status" "$want" "$LAST_OUT" >&2
+    exit 1
+  fi
+  ok "$desc"
+}
+
+assert_contains() {
+  local what="$1" haystack="$2" needle="$3"
+  case "$haystack" in
+    *"$needle"*) ok "$what" ;;
+    *) die "$what: missing '$needle' in output: $haystack" ;;
+  esac
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+
+  if [ -n "$UP_PID" ] && kill -0 "$UP_PID" 2>/dev/null; then
+    kill "$UP_PID" 2>/dev/null || true
+    wait "$UP_PID" 2>/dev/null || true
+  fi
+  if [ "$STOPPED" -eq 0 ] && [ -d "$E2E_DIR/profiles/chat" ]; then
+    (cd "$E2E_DIR/profiles/chat" && devenv down >/dev/null 2>&1) || true
+  fi
+
+  if [ "$status" -eq 0 ]; then
+    rm -rf "$E2E_DIR"
+    printf 'ok: removed %s\n' "$E2E_DIR"
+  else
+    printf 'kept %s for inspection\n' "$E2E_DIR" >&2
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+
+process_port() {
+  (cd "$E2E_DIR/profiles/chat" && devenv processes list 2>/dev/null) |
+    awk -v name="$1" '
+      $1 == name {
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^http:[0-9]+$/) {
+            sub(/^http:/, "", $i)
+            print $i
+            exit
+          }
+        }
+      }
+    '
+}
+
+http_ok() {
+  curl -fsS --max-time 3 -o /dev/null "http://127.0.0.1:$1/" >/dev/null 2>&1
+}
+
+up_alive() {
+  local stat
+  stat="$(ps -o stat= -p "$UP_PID" 2>/dev/null | tr -d ' ')"
+  [ -n "$stat" ] && [ "${stat#Z}" = "$stat" ]
+}
+
+# Write a repo's devenv.nix. @REPO@ and @WEB@ stand in for the repo name so
+# the Nix interpolation below stays literal in this shell heredoc.
+write_repo_devenv() {
+  cat >"$1/devenv.nix" <<'NIX'
+{ pkgs, config, ... }:
+{
+  packages = [ pkgs.python3 ];
+
+  processes.@WEB@ = {
+    exec = ''
+      echo "POT-E2E-MARKER-@REPO@-canonical"
+      exec python -m http.server ${toString config.processes.@WEB@.ports.http.value}
+    '';
+    ports.http.allocate = 8080;
+  };
+}
+NIX
+  sed -i "s/@WEB@/${2}web/g; s/@REPO@/${2}/g" "$1/devenv.nix"
+}
+
+make_repo() {
+  local name="$1" dir="$E2E_DIR/repos/$1"
+  mkdir -p "$dir"
+  git -C "$dir" init -q -b main
+  git -C "$dir" config user.email e2e@example.invalid
+  git -C "$dir" config user.name "pot e2e"
+  write_repo_devenv "$dir" "$name"
+  git -C "$dir" add devenv.nix
+  git -C "$dir" commit -qm "init $name"
+  git -C "$dir" rev-parse --verify --quiet main >/dev/null ||
+    die "repo $name has no commit on main"
+}
+
+# --- build -----------------------------------------------------------------
+
+echo "build: RUSTUP_TOOLCHAIN=1.99.0 cargo build"
+if ! build_out="$(cd "$REPO_ROOT" && RUSTUP_TOOLCHAIN=1.99.0 cargo build 2>&1)"; then
+  printf 'FAIL: cargo build\n%s\n' "$build_out" >&2
+  exit 1
+fi
+[ -x "$POT_BIN" ] || die "cargo build did not produce $POT_BIN"
+ok "built target/debug/pot"
+
+# --- throwaway root --------------------------------------------------------
+
+# Stop anything a previous interrupted run left behind before deleting it.
+if [ -d "$E2E_DIR/profiles/chat" ]; then
+  (cd "$E2E_DIR/profiles/chat" && devenv down >/dev/null 2>&1) || true
+fi
+rm -rf "$E2E_DIR"
+mkdir -p "$E2E_DIR/repos" "$E2E_DIR/profiles/chat"
+
+make_repo a
+make_repo b
+
+cat >"$E2E_DIR/pot.toml" <<EOF
+[stack]
+default_branch = "main"
+
+[repos.a]
+url = "file://$E2E_DIR/repos/a"
+clone = "repos/a"
+
+[repos.b]
+url = "file://$E2E_DIR/repos/b"
+clone = "repos/b"
+
+[profiles.chat]
+repos = ["a", "b"]
+devenv_dir = "profiles/chat"
+EOF
+
+cat >"$E2E_DIR/profiles/chat/devenv.yaml" <<'YAML'
+inputs:
+  nixpkgs:
+    url: github:cachix/devenv-nixpkgs/rolling
+  a:
+    url: path:../../repos/a
+    flake: false
+  b:
+    url: path:../../repos/b
+    flake: false
+imports: [a, b]
+YAML
+
+cat >"$E2E_DIR/profiles/chat/devenv.nix" <<'NIX'
+{ ... }:
+{
+}
+NIX
+
+ok "created stack root $E2E_DIR"
+
+# `pot up` execs devenv, which needs a terminal for its TUI but not for a
+# plain foreground run; the log file below is not a TTY, so switch it off.
+export DEVENV_TUI=false
+
+# --- materialize the thread ------------------------------------------------
+
+# Create the worktrees with a stubbed devenv so the marker can be changed in
+# the thread before any process starts.
+run "pot up materialized the thread (devenv stub)" \
+  env POT_ROOT="$E2E_DIR" POT_DEVENV=true "$POT_BIN" up chat --thread e2e
+
+[ -d "$E2E_DIR/threads/e2e/a" ] || die "missing $E2E_DIR/threads/e2e/a"
+ok "threads/e2e/a exists"
+[ -d "$E2E_DIR/threads/e2e/b" ] || die "missing $E2E_DIR/threads/e2e/b"
+ok "threads/e2e/b exists"
+
+# The marker in the thread differs from the one committed on main, so a log
+# hit proves the process was evaluated from the thread worktree.
+marker="POT-E2E-MARKER-a-e2e"
+sed -i "s/POT-E2E-MARKER-a-canonical/$marker/" "$E2E_DIR/threads/e2e/a/devenv.nix"
+grep -q "$marker" "$E2E_DIR/threads/e2e/a/devenv.nix" ||
+  die "could not write $marker into threads/e2e/a/devenv.nix"
+! grep -q "$marker" "$E2E_DIR/repos/a/devenv.nix" ||
+  die "$marker leaked into the canonical clone"
+
+# --- start the real stack --------------------------------------------------
+
+(
+  exec env POT_ROOT="$E2E_DIR" "$POT_BIN" up chat --thread e2e
+) >>"$UP_LOG" 2>&1 &
+UP_PID=$!
+
+port_a=""
+port_b=""
+ready=0
+deadline=$((SECONDS + 180))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  if ! up_alive; then
+    wait "$UP_PID" 2>/dev/null
+    status=$?
+    UP_PID=""
+    die "pot up exited before the stack served (exit $status)"
+  fi
+  port_a="$(process_port aweb)"
+  port_b="$(process_port bweb)"
+  if [ -n "$port_a" ] && [ -n "$port_b" ] && [ "$port_a" != "$port_b" ] &&
+    http_ok "$port_a" && http_ok "$port_b"; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+[ "$ready" -eq 1 ] ||
+  die "timed out after 180s waiting for aweb and bweb to answer HTTP (aweb=${port_a:-?} bweb=${port_b:-?})"
+
+ok "aweb serves HTTP on :$port_a"
+ok "bweb serves HTTP on :$port_b"
+
+# The status table is derived from the same real worktrunk state.
+run "pot status e2e lists both repos" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" status e2e
+status_out="$LAST_OUT"
+
+row_a="$(printf '%s\n' "$status_out" | awk '$1 == "a"')"
+row_b="$(printf '%s\n' "$status_out" | awk '$1 == "b"')"
+[ -n "$row_a" ] || die "pot status e2e has no row for a: $status_out"
+[ -n "$row_b" ] || die "pot status e2e has no row for b: $status_out"
+assert_contains "status row a is on stack/e2e" "$row_a" "stack/e2e"
+assert_contains "status row b is on stack/e2e" "$row_b" "stack/e2e"
+assert_contains "status row a points at the thread worktree" "$row_a" \
+  "$E2E_DIR/threads/e2e/a"
+assert_contains "status row b points at the thread worktree" "$row_b" \
+  "$E2E_DIR/threads/e2e/b"
+
+run "devenv process log contains the thread marker" \
+  bash -c 'cd "$1/profiles/chat" && devenv processes logs aweb -n 200 2>&1 | grep -F "$2"' \
+  _ "$E2E_DIR" "$marker"
+assert_contains "process log marker came from the thread worktree" "$LAST_OUT" "$marker"
+
+# --- stop ------------------------------------------------------------------
+
+run "pot down stopped the stack" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" down chat --thread e2e
+STOPPED=1
+
+if [ -n "$UP_PID" ]; then
+  for _ in $(seq 1 30); do
+    up_alive || break
+    sleep 1
+  done
+  wait "$UP_PID" 2>/dev/null
+  UP_PID=""
+fi
+
+if http_ok "$port_a" || http_ok "$port_b"; then
+  die "the stack still answers on :$port_a/:$port_b after pot down"
+fi
+ok "down kept the worktrees and stopped serving"
+[ -d "$E2E_DIR/threads/e2e/a" ] || die "pot down removed threads/e2e/a"
+
+# --- clean -----------------------------------------------------------------
+
+echo dirty >"$E2E_DIR/threads/e2e/a/untracked.txt"
+
+run_fails "pot clean e2e refused a dirty thread" 1 \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" clean e2e
+assert_contains "clean refusal names repo a" "$LAST_OUT" "dirty worktrees: a"
+[ -d "$E2E_DIR/threads/e2e/a" ] || die "pot clean removed a dirty worktree"
+ok "clean refusal left threads/e2e/a in place"
+
+run "pot clean e2e --force removed the thread" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" clean e2e --force
+
+[ ! -e "$E2E_DIR/threads/e2e" ] || die "$E2E_DIR/threads/e2e still exists"
+ok "threads/e2e is gone"
+
+for repo in a b; do
+  branches="$(git -C "$E2E_DIR/repos/$repo" branch --list 'stack/e2e')"
+  [ -z "$branches" ] || die "repos/$repo still has branch stack/e2e: $branches"
+  ok "repos/$repo has no stack/e2e branch"
+done
+
+printf 'e2e: all assertions passed\n'
