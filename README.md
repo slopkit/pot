@@ -16,6 +16,16 @@ input override per worktree.
 
 ## Install
 
+Single binary, no Nix on the target (cram release on a `pot-v*` tag):
+
+```sh
+curl -fsSL -o pot \
+  "$CI_API_V4_URL/projects/666/packages/generic/pot/0.1.0/pot-linux-amd64"
+chmod +x pot && ./pot --version
+```
+
+From source:
+
 ```sh
 nix build .#default && ./result/bin/pot --version
 ```

@@ -1,0 +1,9 @@
+# cram release manifest. `cram build --config cram.toml --app pot` packs the
+# flake output `.#pot` into one self-extracting binary (no Nix on the target).
+[[app]]
+name = "pot"
+version = "0.1.0"
+domain = "pot.slopkit.dev"
+channels = ["stable"]
+flake = ".#pot"
+bin = "bin/pot"

@@ -1,8 +1,23 @@
-stages: [test, build]
+stages: [test, build, release]
 
 default:
   tags: [nix]
   interruptible: true
+
+include:
+  - component: $CI_SERVER_FQDN/slopkit/cram/release@main
+    inputs:
+      app: pot
+      config: cram.toml
+
+# The component's cache job pushes the app closure to cache.slopkit.dev and
+# needs ATTIC_TOKEN. This project has no such variable yet, so the job is
+# disabled rather than failing every default-branch pipeline. To enable it:
+#   glab variable set ATTIC_TOKEN --masked -R slopkit/pot
+# then delete this block.
+cram:cache:
+  rules:
+    - when: never
 
 test:
   stage: test
