@@ -1,0 +1,20 @@
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "git@gitlab.techtailors.net:slopkit/rig.git"
+clone = "clones/rig"
+ref = "develop"
+
+[repos.ui]
+url = "git@gitlab.techtailors.net:slopkit/ui.git"
+
+[repos.api]
+url = "git@gitlab.techtailors.net:slopkit/api.git"
+
+[profiles.chat]
+repos = ["rig", "ui"]
+devenv_dir = "envs/chat"
+
+[profiles.web]
+repos = ["ui", "api"]
