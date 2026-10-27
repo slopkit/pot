@@ -16,12 +16,23 @@ input override per worktree.
 
 ## Install
 
-Single binary, no Nix on the target (cram release on a `pot-v*` tag):
+Single binary, no Nix needed on the target (cram release, built on a `pot-v*`
+tag):
 
 ```sh
 curl -fsSL -o pot \
-  "$CI_API_V4_URL/projects/666/packages/generic/pot/0.1.0/pot-linux-amd64"
+  "https://gitlab.techtailors.net/api/v4/projects/666/packages/generic/pot/0.1.0/pot-linux-amd64"
 chmod +x pot && ./pot --version
+```
+
+On a machine that already has a read-only `/nix/store`, cram's default bwrap
+mechanism fails with `Can't mkdir /nix/store/<hash>: Read-only file system`.
+The artifact is not a closed closure: it carries the app path only, so the
+loader and glibc still come from the host store. Use the proot mechanism
+there:
+
+```sh
+CRAM_MECHANISM=proot ./pot --version
 ```
 
 From source:
