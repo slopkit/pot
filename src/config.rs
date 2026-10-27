@@ -176,6 +176,9 @@ pub enum ConfigError {
         name: String,
         known: Vec<String>,
     },
+    UnknownThread {
+        name: String,
+    },
 }
 
 impl std::fmt::Display for ConfigError {
@@ -198,6 +201,7 @@ impl std::fmt::Display for ConfigError {
                 "unknown repo '{name}' in profile '{profile}' (known repos: {})",
                 known.join(", ")
             ),
+            ConfigError::UnknownThread { name } => write!(f, "unknown thread '{name}'"),
         }
     }
 }

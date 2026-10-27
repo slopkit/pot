@@ -2,8 +2,11 @@
 //!
 //! Each fake appends its argv to `$ARGV_LOG`, one argument per line, then a
 //! `WORKTRUNK_CONFIG_PATH=<value>` line, then `---`. Behaviour comes from
-//! `$LIST_JSON`, `$LIST_EXIT`, `$SWITCH_JSON`, `$SWITCH_EXIT`,
-//! `$SWITCH_FAIL_REPO`, `$FIXTURE_JSON`, `$FIXTURE_EXIT`.
+//! `$LIST_JSON`, `$LIST_JSON_DIR`, `$LIST_EXIT`, `$SWITCH_JSON`,
+//! `$SWITCH_EXIT`, `$SWITCH_FAIL_REPO`, `$FIXTURE_JSON`, `$FIXTURE_EXIT`.
+//!
+//! `$LIST_JSON_DIR` serves one fixture per repo, picked from the `-C` clone's
+//! directory name: `<dir>/<repo>.json`.
 
 #![allow(dead_code)]
 
@@ -46,7 +49,17 @@ done
 
 case "$sub" in
   list)
-    if [ -n "${LIST_JSON:-}" ]; then cat "$LIST_JSON"; fi
+    if [ -n "${LIST_JSON_DIR:-}" ]; then
+      clone=
+      prev=
+      for a in "$@"; do
+        if [ "$prev" = "-C" ]; then clone="$a"; fi
+        prev="$a"
+      done
+      cat "$LIST_JSON_DIR/$(basename "$clone").json"
+    elif [ -n "${LIST_JSON:-}" ]; then
+      cat "$LIST_JSON"
+    fi
     exit "${LIST_EXIT:-0}"
     ;;
   switch)
@@ -115,6 +128,26 @@ impl Stack {
         path
     }
 
+    /// Create `threads/<thread>/<repo>` for each repo, so the directory-derived
+    /// state sees a thread.
+    pub fn thread(&self, thread: &str, repos: &[&str]) {
+        for repo in repos {
+            fs::create_dir_all(self.root().join("threads").join(thread).join(repo))
+                .expect("create thread dir");
+        }
+    }
+
+    /// Write one `wt list` fixture per repo and return the directory the fake
+    /// `wt` reads from, to be passed as `LIST_JSON_DIR`.
+    pub fn list_fixtures(&self, fixtures: &[(&str, String)]) -> PathBuf {
+        let dir = self.root().join("lists");
+        fs::create_dir_all(&dir).expect("create lists dir");
+        for (repo, json) in fixtures {
+            fs::write(dir.join(format!("{repo}.json")), json).expect("write list fixture");
+        }
+        dir
+    }
+
     /// The `pot` binary, pointed at this stack and these fakes.
     pub fn pot(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pot"));
@@ -128,6 +161,7 @@ impl Stack {
             .env_remove("FIXTURE_JSON")
             .env_remove("FIXTURE_EXIT")
             .env_remove("LIST_JSON")
+            .env_remove("LIST_JSON_DIR")
             .env_remove("LIST_EXIT")
             .env_remove("SWITCH_JSON")
             .env_remove("SWITCH_EXIT")

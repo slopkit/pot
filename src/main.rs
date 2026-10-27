@@ -45,7 +45,12 @@ fn run() -> Result<()> {
             thread.as_deref(),
             &pot::exec::SystemRunner,
         ),
-        Command::Status { .. } => bail!("status is not implemented"),
+        Command::Status { thread, json } => pot::status::status(
+            &manifest()?,
+            thread.as_deref(),
+            json,
+            &pot::exec::SystemRunner,
+        ),
         Command::Clean { .. } => bail!("clean is not implemented"),
         Command::Ci { .. } => bail!("ci is not implemented"),
         Command::Ls => bail!("ls is not implemented"),
