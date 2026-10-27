@@ -61,6 +61,10 @@ fn unknown_profile_is_a_usage_error_listing_known_names() {
     let msg = err.to_string();
     assert!(msg.contains("unknown profile 'nope'"), "{msg}");
     assert!(msg.contains("chat, web"), "{msg}");
+    assert!(
+        msg.contains(&fixture_root().join("pot.toml").display().to_string()),
+        "{msg}"
+    );
     assert!(pot::config::is_usage_error(&err));
 }
 
@@ -90,6 +94,10 @@ repos = ["ui", "ghost"]
     let msg = err.to_string();
     assert!(msg.contains("unknown repo 'ghost'"), "{msg}");
     assert!(msg.contains("api, ui"), "{msg}");
+    assert!(
+        msg.contains(&dir.path().join("pot.toml").display().to_string()),
+        "{msg}"
+    );
     assert!(pot::config::is_usage_error(&err));
 }
 

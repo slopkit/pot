@@ -59,6 +59,8 @@ case "$sub" in
       cat "$LIST_JSON_DIR/$(basename "$clone").json"
     elif [ -n "${LIST_JSON:-}" ]; then
       cat "$LIST_JSON"
+    else
+      printf '%s' '{"items":[]}'
     fi
     exit "${LIST_EXIT:-0}"
     ;;
@@ -119,6 +121,38 @@ impl Stack {
 
     pub fn root(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// A `wt` stand-in that deletes itself during a `switch`, so the next call
+    /// cannot be spawned at all.
+    pub fn vanishing_wt(&self) -> PathBuf {
+        let path = self.root().join("vanishing-wt");
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+{
+  printf '%s\n' "$0" "$@"
+  printf 'WORKTRUNK_CONFIG_PATH=%s\n' "${WORKTRUNK_CONFIG_PATH-}"
+  printf 'CWD=%s\n' "$(pwd)"
+  printf '%s\n' '---'
+} >> "${ARGV_LOG:-/dev/null}"
+
+for a in "$@"; do
+  case "$a" in
+    list) printf '%s' '{"items":[]}' ;;
+    switch) rm -f "$0" ;;
+  esac
+done
+exit 0
+"#,
+        )
+        .expect("write vanishing wt");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        path
     }
 
     /// A file inside the root, for fixtures.

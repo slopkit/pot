@@ -37,11 +37,17 @@ pub struct Profile {
 impl Manifest {
     /// Read `<root>/pot.toml`.
     pub fn load(root: &Path) -> Result<Manifest> {
-        let root = std::path::absolute(root)?;
-        let path = root.join("pot.toml");
-        if !path.is_file() {
-            return Err(ConfigError::MissingManifest { path }.into());
+        let requested = std::path::absolute(root)?;
+        let missing = requested.join("pot.toml");
+        if !missing.is_file() {
+            return Err(ConfigError::MissingManifest { path: missing }.into());
         }
+        // Canonicalize once here: every derived path (thread dirs, worktree
+        // paths) is compared with worktrunk's absolute paths, so a symlinked
+        // or `..`-containing root must not survive into the manifest.
+        let root = fs::canonicalize(&requested)
+            .with_context(|| format!("cannot resolve {}", requested.display()))?;
+        let path = root.join("pot.toml");
         let text =
             fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let raw: RawManifest =
@@ -111,6 +117,7 @@ impl Manifest {
                 return Err(ConfigError::UnknownProfile {
                     name: name.to_string(),
                     known: self.profiles.keys().cloned().collect(),
+                    manifest: self.root.join("pot.toml"),
                 }
                 .into())
             }
@@ -125,6 +132,7 @@ impl Manifest {
                         profile: name.to_string(),
                         name: repo_name.clone(),
                         known: self.repos.keys().cloned().collect(),
+                        manifest: self.root.join("pot.toml"),
                     }
                     .into())
                 }
@@ -170,13 +178,18 @@ pub enum ConfigError {
     UnknownProfile {
         name: String,
         known: Vec<String>,
+        manifest: PathBuf,
     },
     UnknownRepo {
         profile: String,
         name: String,
         known: Vec<String>,
+        manifest: PathBuf,
     },
     UnknownThread {
+        name: String,
+    },
+    InvalidThread {
         name: String,
     },
 }
@@ -187,21 +200,29 @@ impl std::fmt::Display for ConfigError {
             ConfigError::MissingManifest { path } => {
                 write!(f, "no pot.toml at {}", path.display())
             }
-            ConfigError::UnknownProfile { name, known } => write!(
+            ConfigError::UnknownProfile {
+                name,
+                known,
+                manifest,
+            } => write!(
                 f,
-                "unknown profile '{name}' (known profiles: {})",
-                known.join(", ")
+                "unknown profile '{name}' (known profiles: {}); manifest: {}",
+                known.join(", "),
+                manifest.display()
             ),
             ConfigError::UnknownRepo {
                 profile,
                 name,
                 known,
+                manifest,
             } => write!(
                 f,
-                "unknown repo '{name}' in profile '{profile}' (known repos: {})",
-                known.join(", ")
+                "unknown repo '{name}' in profile '{profile}' (known repos: {}); manifest: {}",
+                known.join(", "),
+                manifest.display()
             ),
             ConfigError::UnknownThread { name } => write!(f, "unknown thread '{name}'"),
+            ConfigError::InvalidThread { name } => write!(f, "invalid thread '{name}'"),
         }
     }
 }

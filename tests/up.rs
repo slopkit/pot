@@ -8,7 +8,7 @@ fn line(argv: &[String]) -> String {
 }
 
 #[test]
-fn dry_run_prints_every_command_and_runs_nothing() {
+fn dry_run_prints_every_command_and_runs_only_read_only_lists() {
     let stack = Stack::new();
     let root = stack.root();
     let wt = stack.wt.display().to_string();
@@ -43,7 +43,97 @@ fn dry_run_prints_every_command_and_runs_nothing() {
 
     let printed: Vec<&str> = stdout.lines().collect();
     assert_eq!(printed, expected, "stdout:\n{stdout}");
-    assert!(stack.calls().is_empty(), "dry run ran something");
+
+    let calls = stack.calls();
+    let lists: Vec<Vec<String>> = calls.iter().map(|call| call.argv.clone()).collect();
+    assert_eq!(
+        lists,
+        vec![list_call(&wt, &clone("rig")), list_call(&wt, &clone("ui"))],
+        "dry run ran something other than the branch check"
+    );
+    for call in &calls {
+        assert_eq!(call.worktrunk_config, stack.config_path());
+    }
+}
+
+#[test]
+fn dry_run_prints_the_resume_form_when_the_branch_exists() {
+    let stack = Stack::new();
+    let root = stack.root();
+    let wt = stack.wt.display().to_string();
+    let list = stack.write(
+        "branches.json",
+        r#"{"items":[{"branch":"main"},{"branch":"stack/chat"}]}"#,
+    );
+
+    let out = stack
+        .pot(&["up", "chat", "--dry-run"])
+        .env("LIST_JSON", &list)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let thread_dir = root.join("threads/chat").display().to_string();
+    let switch_lines: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains(" switch "))
+        .collect();
+    let expected: Vec<String> = ["rig", "ui"]
+        .iter()
+        .map(|repo| {
+            line(&switch_call(
+                &wt,
+                &root.join("repos").join(repo).display().to_string(),
+                &thread_dir,
+                false,
+            ))
+        })
+        .collect();
+    assert_eq!(switch_lines, expected, "stdout:\n{stdout}");
+}
+
+#[test]
+fn a_commit_subject_named_like_the_branch_is_not_a_branch() {
+    let stack = Stack::new();
+    let list = stack.write(
+        "branches.json",
+        r#"{"items":[{"branch":"main","head":{"subject":"stack/chat"}}]}"#,
+    );
+
+    let out = stack
+        .pot(&["up", "chat", "--dry-run"])
+        .env("LIST_JSON", &list)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("--create"), "stdout:\n{stdout}");
+}
+
+#[test]
+fn malformed_list_json_stops_before_any_switch() {
+    let stack = Stack::new();
+    let list = stack.write("branches.json", "{not json");
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .env("LIST_JSON", &list)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot parse"), "{stderr}");
+    assert!(
+        stack
+            .calls()
+            .iter()
+            .all(|call| !call.argv.iter().any(|arg| arg == "switch")),
+        "switched with an unreadable list: {:?}",
+        stack.calls()
+    );
 }
 
 /// `wt -C <clone> list --format=json --branches`
@@ -60,6 +150,18 @@ fn list_call(wt: &str, clone: &str) -> Vec<String> {
 
 /// `wt -C <clone> --config-set … switch …`
 fn switch_call(wt: &str, clone: &str, worktree_dir: &str, create: bool) -> Vec<String> {
+    switch_call_with(wt, clone, worktree_dir, "stack/chat", "main", create)
+}
+
+/// `wt -C <clone> --config-set … switch …` with an explicit branch and base.
+fn switch_call_with(
+    wt: &str,
+    clone: &str,
+    worktree_dir: &str,
+    branch: &str,
+    base: &str,
+    create: bool,
+) -> Vec<String> {
     let mut argv = vec![
         wt.to_string(),
         "-C".to_string(),
@@ -70,11 +172,11 @@ fn switch_call(wt: &str, clone: &str, worktree_dir: &str, create: bool) -> Vec<S
     ];
     if create {
         argv.push("--create".to_string());
-        argv.push("stack/chat".to_string());
+        argv.push(branch.to_string());
         argv.push("--base".to_string());
-        argv.push("main".to_string());
+        argv.push(base.to_string());
     } else {
-        argv.push("stack/chat".to_string());
+        argv.push(branch.to_string());
     }
     for flag in ["--no-cd", "--no-hooks", "--yes", "--format=json"] {
         argv.push(flag.to_string());
@@ -139,7 +241,7 @@ fn up_resumes_an_existing_branch_without_create() {
     let clone = |repo: &str| root.join("repos").join(repo).display().to_string();
     let list = stack.write(
         "branches.json",
-        r#"{"branches":[{"name":"main"},{"name":"stack/chat"}]}"#,
+        r#"{"items":[{"branch":"main"},{"branch":"stack/chat"}]}"#,
     );
 
     let out = stack
@@ -225,4 +327,126 @@ fn down_runs_devenv_down_in_the_profile_dir_and_keeps_worktrees() {
         root.join("profiles/chat").display().to_string()
     );
     assert_eq!(calls[0].worktrunk_config, "", "devenv got the wt config");
+}
+
+#[test]
+fn branch_and_base_flags_reach_the_switch_argv() {
+    let stack = Stack::new();
+    let root = stack.root();
+    let wt = stack.wt.display().to_string();
+    let clone = |repo: &str| root.join("repos").join(repo).display().to_string();
+
+    let out = stack
+        .pot(&["up", "chat", "--branch", "feat/x", "--base", "release/1"])
+        .output()
+        .expect("run pot");
+    assert!(out.status.success(), "status: {:?}", out.status);
+
+    let thread_dir = root.join("threads/chat").display().to_string();
+    let expected: Vec<Vec<String>> = vec![
+        list_call(&wt, &clone("rig")),
+        switch_call_with(&wt, &clone("rig"), &thread_dir, "feat/x", "release/1", true),
+        list_call(&wt, &clone("ui")),
+        switch_call_with(&wt, &clone("ui"), &thread_dir, "feat/x", "release/1", true),
+    ];
+    let actual: Vec<Vec<String>> = stack
+        .calls()
+        .into_iter()
+        .map(|call| call.argv)
+        .filter(|argv| argv.iter().any(|arg| arg == "switch" || arg == "list"))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn a_failing_first_switch_reports_materialized_none() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .env("SWITCH_FAIL_REPO", "repos/rig")
+        .env("SWITCH_EXIT", "1")
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("materialized: none"), "{stderr}");
+    assert!(stderr.contains("switch exploded"), "{stderr}");
+}
+
+#[test]
+fn a_missing_wt_after_the_first_switch_reports_what_was_materialized() {
+    let stack = Stack::new();
+    let root = stack.root();
+    let wt = stack.vanishing_wt();
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .env("POT_WT", &wt)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "materialized rig -> {}",
+            root.join("threads/chat/rig").display()
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("materialized ui"), "{stderr}");
+    assert!(
+        stack
+            .calls()
+            .iter()
+            .all(|call| !call.argv.iter().any(|arg| arg == "up")),
+        "devenv ran after a missing wt"
+    );
+}
+
+#[test]
+fn down_exits_1_when_the_child_fails() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["down", "chat"])
+        .env("FIXTURE_EXIT", "1")
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("devenv"), "{stderr}");
+}
+
+#[test]
+fn a_traversal_thread_name_is_a_usage_error() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["up", "chat", "--thread", "../evil"])
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(2), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid thread '../evil'"), "{stderr}");
+    assert!(stack.calls().is_empty(), "up ran a subprocess");
+}
+
+#[test]
+fn a_thread_name_with_a_quote_is_a_usage_error() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["up", "chat", "--thread", "bad\"name"])
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(2), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid thread 'bad\"name'"), "{stderr}");
+    assert!(stack.calls().is_empty(), "up ran a subprocess");
 }

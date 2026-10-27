@@ -28,15 +28,26 @@ pub struct Row {
     pub dirty: bool,
 }
 
-/// True when `name` names one directory under `threads/`, not a path.
+/// True when `name` names one directory under `threads/`, not a path: only
+/// `[A-Za-z0-9._-]`, and no leading dot.
 pub fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// The requested thread, or every directory under `threads/`, sorted.
 pub fn names(m: &Manifest, thread: Option<&str>) -> Result<Vec<String>> {
     match thread {
         Some(name) => {
+            if !is_plain_name(name) {
+                return Err(ConfigError::InvalidThread {
+                    name: name.to_string(),
+                }
+                .into());
+            }
             let dir = m.root.join("threads").join(name);
             if !dir.is_dir() {
                 return Err(ConfigError::UnknownThread {
@@ -75,6 +86,7 @@ pub fn rows(m: &Manifest, thread: &str, runner: &dyn Runner) -> Result<Vec<Row>>
         if !path.is_dir() {
             continue;
         }
+        let path = fs::canonicalize(&path).unwrap_or(path);
 
         let cmd = Cmd::new(argv::list_argv(&wt, &entry.clone, false))
             .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
@@ -92,11 +104,11 @@ pub fn rows(m: &Manifest, thread: &str, runner: &dyn Runner) -> Result<Vec<Row>>
             format!("cannot parse `wt list` output for repo '{repo}' in thread '{thread}'")
         })?;
 
-        let Some(item) = list
-            .items
-            .into_iter()
-            .find(|item| item.worktree_path() == Some(path.clone()))
-        else {
+        let Some(item) = list.items.into_iter().find(|item| {
+            item.worktree_path()
+                .map(|reported| fs::canonicalize(&reported).unwrap_or(reported) == path)
+                .unwrap_or(false)
+        }) else {
             continue;
         };
 

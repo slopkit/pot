@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::config::Manifest;
+use crate::config::{ConfigError, Manifest};
+use crate::thread::is_plain_name;
 
 /// A thread materialized on disk: one worktree per repo of the profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,9 @@ pub fn thread_plan(
 ) -> Result<ThreadPlan> {
     let resolved = m.profile(profile)?;
     let thread = thread.unwrap_or(&resolved.name).to_string();
+    if !is_plain_name(&thread) {
+        return Err(ConfigError::InvalidThread { name: thread }.into());
+    }
     let branch = branch
         .map(str::to_string)
         .unwrap_or_else(|| format!("stack/{thread}"));

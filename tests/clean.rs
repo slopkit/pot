@@ -291,3 +291,81 @@ fn a_thread_name_that_is_a_path_is_refused() {
     assert!(stack.calls().is_empty(), "clean ran wt");
     assert!(root.join("escape/rig").is_dir(), "deleted outside threads/");
 }
+
+#[test]
+fn a_directory_with_no_worktree_row_blocks_clean() {
+    let stack = Stack::new();
+    let root = stack.root();
+    let lists = clean_thread(&stack);
+    let stray = root.join("threads/chat/old-repo");
+    std::fs::create_dir_all(&stray).expect("stray dir");
+    std::fs::write(stray.join("notes.txt"), "untracked").expect("stray file");
+
+    let out = stack
+        .pot(&["clean", "chat"])
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "clean: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("old-repo"), "{stderr}");
+    let removed: Vec<Vec<String>> = stack
+        .calls()
+        .into_iter()
+        .map(|call| call.argv)
+        .filter(|argv| argv.iter().any(|arg| arg == "remove"))
+        .collect();
+    assert!(removed.is_empty(), "removed anyway: {removed:?}");
+    assert!(stray.join("notes.txt").is_file(), "stray dir was deleted");
+    assert!(root.join("threads/chat/rig").is_dir(), "rig was deleted");
+
+    let out = stack
+        .pot(&["clean", "chat", "--force"])
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert!(
+        out.status.success(),
+        "clean --force: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!root.join("threads/chat").exists(), "thread survived clean");
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_through_a_symlinked_root_still_refuses_a_dirty_thread() {
+    let stack = Stack::new();
+    let root = stack.root();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root, &link).expect("symlink");
+    stack.thread("chat", &["rig"]);
+    let lists = stack.list_fixtures(&[(
+        "rig",
+        list_payload(
+            &root.join("repos/rig"),
+            &root.join("threads/chat/rig"),
+            "stack/chat",
+            0,
+            Changes::MODIFIED,
+        ),
+    )]);
+
+    let out = stack
+        .pot(&["clean", "chat"])
+        .env("POT_ROOT", &link)
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "clean: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("rig"), "{stderr}");
+    assert!(
+        root.join("threads/chat/rig").is_dir(),
+        "dirty worktree was deleted"
+    );
+}

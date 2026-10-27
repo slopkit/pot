@@ -2,8 +2,8 @@
 
 use std::io::Write;
 
-use anyhow::Result;
-use serde_json::Value;
+use anyhow::{Context, Result};
+use serde::Deserialize;
 
 use crate::argv;
 use crate::config::Manifest;
@@ -11,6 +11,9 @@ use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::plan::{self, Worktree};
 
 /// Materialize every worktree of the thread, then exec `devenv … up`.
+///
+/// A dry run still asks worktrunk which branches exist, so the printed switch
+/// line is the one the real run would use; it spawns nothing else.
 #[allow(clippy::too_many_arguments)]
 pub fn up(
     m: &Manifest,
@@ -26,39 +29,30 @@ pub fn up(
     let wt = exec::wt_bin();
     let devenv = exec::devenv_bin();
     let config = m.root.join(".pot/worktrunk.toml");
-
-    if dry_run {
-        for worktree in &plan.worktrees {
-            println!(
-                "{}",
-                exec::shell_join(&argv::list_argv(&wt, &worktree.clone, true))
-            );
-            println!(
-                "{}",
-                exec::shell_join(&argv::switch_argv(
-                    &wt,
-                    &m.root,
-                    worktree,
-                    &plan.branch,
-                    &worktree.base,
-                    true
-                ))
-            );
-        }
-        println!("{}", exec::shell_join(&argv::up_argv(&devenv, &plan)));
-        return Ok(());
-    }
-
     let mut materialized: Vec<&Worktree> = Vec::new();
+
     for worktree in &plan.worktrees {
         let list = Cmd::new(argv::list_argv(&wt, &worktree.clone, true))
             .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
-        let output = runner.run(&list)?;
+        let output = match runner.run(&list) {
+            Ok(output) => output,
+            Err(err) => return Err(spawn_failure(&list, &err, &materialized)),
+        };
         if !output.success() {
             return Err(failure(&list, &output, &materialized, None));
         }
 
-        let create = !branch_exists(&output.stdout, &plan.branch);
+        let create = match branch_exists(&output.stdout, &plan.branch) {
+            Ok(exists) => !exists,
+            Err(err) => {
+                return Err(detail_failure(
+                    &list,
+                    &materialized,
+                    None,
+                    format!("{err:#}"),
+                ))
+            }
+        };
         let switch = Cmd::new(argv::switch_argv(
             &wt,
             &m.root,
@@ -68,7 +62,17 @@ pub fn up(
             create,
         ))
         .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
-        let output = runner.run(&switch)?;
+
+        if dry_run {
+            println!("{}", exec::shell_join(&list.argv));
+            println!("{}", exec::shell_join(&switch.argv));
+            continue;
+        }
+
+        let output = match runner.run(&switch) {
+            Ok(output) => output,
+            Err(err) => return Err(spawn_failure(&switch, &err, &materialized)),
+        };
         if !output.success() {
             let reported = reported_path(&output.stdout);
             return Err(failure(
@@ -84,16 +88,48 @@ pub fn up(
     }
 
     let cmd = Cmd::new(argv::up_argv(&devenv, &plan)).with_cwd(plan.devenv_dir.clone());
+    if dry_run {
+        println!("{}", cmd.display());
+        return Ok(());
+    }
+
     std::io::stdout().flush()?;
     exe.exec(&cmd)
 }
 
-/// A subprocess failure: the command, what already exists, and the stderr tail.
+/// A subprocess that ran and failed: the command, what already exists, and the
+/// stderr tail.
 fn failure(
     cmd: &Cmd,
     output: &Output,
     materialized: &[&Worktree],
     reported: Option<(&Worktree, String)>,
+) -> anyhow::Error {
+    let tail = output.stderr_tail(20);
+    let tail = if tail.trim().is_empty() {
+        "<no stderr>".to_string()
+    } else {
+        tail
+    };
+    detail_failure(
+        cmd,
+        materialized,
+        reported,
+        format!("exited {}\nstderr:\n{}", output.status, tail),
+    )
+}
+
+/// A subprocess that could not be started at all.
+fn spawn_failure(cmd: &Cmd, err: &anyhow::Error, materialized: &[&Worktree]) -> anyhow::Error {
+    detail_failure(cmd, materialized, None, format!("could not run: {err:#}"))
+}
+
+/// The failure report: the command, the reason, and which repos exist.
+fn detail_failure(
+    cmd: &Cmd,
+    materialized: &[&Worktree],
+    reported: Option<(&Worktree, String)>,
+    detail: String,
 ) -> anyhow::Error {
     let mut report = String::new();
     for worktree in materialized {
@@ -107,57 +143,46 @@ fn failure(
         report.push_str(&format!("materialized {} -> {path}\n", worktree.repo));
     }
     if report.is_empty() {
-        report.push_str("materialized nothing\n");
+        report.push_str("materialized: none\n");
     }
 
-    let tail = output.stderr_tail(20);
-    let tail = if tail.trim().is_empty() {
-        "<no stderr>".to_string()
-    } else {
-        tail
-    };
-
-    anyhow::anyhow!(
-        "`{}` exited {}\n{}stderr:\n{}",
-        cmd.display(),
-        output.status,
-        report,
-        tail
-    )
+    anyhow::anyhow!("`{}` {}\n{}", cmd.display(), detail, report)
 }
 
-/// True when a `wt list --format=json` payload mentions the branch.
-fn branch_exists(stdout: &str, branch: &str) -> bool {
-    match serde_json::from_str::<Value>(stdout) {
-        Ok(value) => has_string(&value, branch),
-        Err(_) => false,
-    }
+/// The `items[].branch` names in a `wt list --format=json` payload.
+#[derive(Debug, Deserialize)]
+struct BranchList {
+    #[serde(default)]
+    items: Vec<BranchItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BranchItem {
+    branch: Option<String>,
+}
+
+/// The `worktree.path` in a `wt switch --format=json` payload.
+#[derive(Debug, Deserialize)]
+struct SwitchReport {
+    worktree: Option<WorktreePath>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorktreePath {
+    path: String,
+}
+
+/// True when `wt list` reports the branch.
+fn branch_exists(stdout: &str, branch: &str) -> Result<bool> {
+    let list: BranchList = serde_json::from_str(stdout).context("cannot parse `wt list` output")?;
+    Ok(list
+        .items
+        .iter()
+        .any(|item| item.branch.as_deref() == Some(branch)))
 }
 
 /// The worktree path worktrunk reports for a switch, even on a nonzero exit.
 fn reported_path(stdout: &str) -> Option<String> {
-    let value = serde_json::from_str::<Value>(stdout).ok()?;
-    find_key(&value, "path").map(str::to_string)
-}
-
-fn has_string(value: &Value, needle: &str) -> bool {
-    match value {
-        Value::String(text) => text == needle,
-        Value::Array(items) => items.iter().any(|item| has_string(item, needle)),
-        Value::Object(map) => map.values().any(|item| has_string(item, needle)),
-        _ => false,
-    }
-}
-
-fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::String(text)) = map.get(key) {
-                return Some(text);
-            }
-            map.values().find_map(|item| find_key(item, key))
-        }
-        Value::Array(items) => items.iter().find_map(|item| find_key(item, key)),
-        _ => None,
-    }
+    let report: SwitchReport = serde_json::from_str(stdout).ok()?;
+    report.worktree.map(|worktree| worktree.path)
 }

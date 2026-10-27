@@ -213,13 +213,13 @@ fn a_failing_wt_list_exits_1_and_names_the_repo_and_thread() {
 }
 
 #[test]
-fn a_null_conflict_flag_still_reports_dirty() {
+fn a_null_conflict_flag_on_a_clean_payload_is_not_dirty() {
     let stack = Stack::new();
     let root = stack.root();
     let clone = root.join("repos/ui");
     let worktree = root.join("threads/chat/ui");
     stack.thread("chat", &["ui"]);
-    let json = list_payload(&clone, &worktree, "stack/chat", 0, Changes::MODIFIED)
+    let json = list_payload(&clone, &worktree, "stack/chat", 0, Changes::CLEAN)
         .replace(r#""conflicted":false"#, r#""conflicted":null"#);
     let lists = stack.list_fixtures(&[("ui", json)]);
 
@@ -231,7 +231,7 @@ fn a_null_conflict_flag_still_reports_dirty() {
 
     assert!(out.status.success(), "status: {:?}", out.status);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains(r#""dirty":true"#), "{stdout}");
+    assert!(stdout.contains(r#""dirty":false"#), "{stdout}");
 }
 
 #[test]
@@ -309,4 +309,91 @@ fn json_emits_the_rows_as_one_array() {
         worktree("ui").display(),
     );
     assert_eq!(stdout, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_root_still_produces_rows() {
+    let stack = Stack::new();
+    let root = stack.root();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root, &link).expect("symlink");
+    stack.thread("chat", &["rig"]);
+    let lists = stack.list_fixtures(&[(
+        "rig",
+        list_payload(
+            &root.join("repos/rig"),
+            &root.join("threads/chat/rig"),
+            "stack/chat",
+            0,
+            Changes::CLEAN,
+        ),
+    )]);
+
+    let out = stack
+        .pot(&["status", "chat"])
+        .env("POT_ROOT", &link)
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let expected = format!(
+        "REPO  BRANCH      STATE  AHEAD  PATH\n\
+         rig   stack/chat  clean  -      {}\n",
+        root.join("threads/chat/rig").display(),
+    );
+    assert_eq!(stdout, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_worktree_path_still_matches() {
+    let stack = Stack::new();
+    let root = stack.root();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root, &link).expect("symlink");
+    stack.thread("chat", &["rig"]);
+    let lists = stack.list_fixtures(&[(
+        "rig",
+        list_payload(
+            &root.join("repos/rig"),
+            &link.join("threads/chat/rig"),
+            "stack/chat",
+            0,
+            Changes::CLEAN,
+        ),
+    )]);
+
+    let out = stack
+        .pot(&["status", "chat"])
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let expected = format!(
+        "REPO  BRANCH      STATE  AHEAD  PATH\n\
+         rig   stack/chat  clean  -      {}\n",
+        root.join("threads/chat/rig").display(),
+    );
+    assert_eq!(stdout, expected);
+}
+
+#[test]
+fn a_thread_name_that_is_a_path_is_a_usage_error() {
+    let stack = Stack::new();
+    let root = stack.root();
+    stack.thread("chat", &["rig"]);
+    std::fs::create_dir_all(root.join("escape/rig")).expect("create outside dir");
+
+    let out = stack
+        .pot(&["status", "../escape"])
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(2), "status: {:?}", out.status);
+    assert!(stack.calls().is_empty(), "status ran wt");
 }

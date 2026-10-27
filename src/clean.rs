@@ -15,8 +15,10 @@ use crate::thread;
 /// Remove every worktree of the thread, then `threads/<thread>`.
 ///
 /// Dirty worktrees are refused unless `force` is set: nothing is removed and
-/// the message names every dirty repo. With `dry_run`, print the remove
-/// commands and the directory that would be deleted, and change nothing.
+/// the message names every dirty repo. Directories with no matching worktrunk
+/// row are refused too, because pot cannot check them for local changes. With
+/// `dry_run`, print the remove commands and the directory that would be
+/// deleted, and change nothing.
 pub fn clean(
     m: &Manifest,
     thread: &str,
@@ -47,6 +49,14 @@ pub fn clean(
         );
     }
 
+    let strays = stray_directories(&thread_dir, &rows)?;
+    if !strays.is_empty() && !force {
+        bail!(
+            "thread '{thread}' has directories with no worktree row: {}; nothing removed (use --force)",
+            strays.join(", ")
+        );
+    }
+
     let wt = exec::wt_bin();
     let config = m.root.join(".pot/worktrunk.toml");
     let mut commands = Vec::with_capacity(rows.len());
@@ -54,14 +64,15 @@ pub fn clean(
         let Some(repo) = m.repos.get(&row.repo) else {
             continue;
         };
-        commands.push(
+        commands.push((
+            row.repo.as_str(),
             Cmd::new(argv::remove_argv_for(&wt, &repo.clone, &row.branch))
                 .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string()),
-        );
+        ));
     }
 
     if dry_run {
-        for cmd in &commands {
+        for (_, cmd) in &commands {
             println!("{}", cmd.display());
         }
         println!(
@@ -71,8 +82,16 @@ pub fn clean(
         return Ok(());
     }
 
-    for cmd in &commands {
-        let output = runner.run(cmd)?;
+    let mut removed: Vec<&str> = Vec::with_capacity(commands.len());
+    for (repo, cmd) in &commands {
+        let output = match runner.run(cmd) {
+            Ok(output) => output,
+            Err(err) => bail!(
+                "`{}` could not run: {err:#}\nremoved: {}",
+                cmd.display(),
+                summarize(&removed)
+            ),
+        };
         if !output.success() {
             let tail = output.stderr_tail(20);
             let tail = if tail.trim().is_empty() {
@@ -81,15 +100,45 @@ pub fn clean(
                 tail
             };
             bail!(
-                "`{}` exited {}\nstderr:\n{}",
+                "`{}` exited {}\nstderr:\n{}\nremoved: {}",
                 cmd.display(),
                 output.status,
-                tail
+                tail,
+                summarize(&removed)
             );
         }
+        removed.push(repo);
     }
 
     fs::remove_dir_all(&thread_dir)
         .with_context(|| format!("cannot remove {}", thread_dir.display()))?;
     Ok(())
+}
+
+/// Subdirectories of the thread that no worktrunk row covers: a repo dropped
+/// from the manifest, or a worktree worktrunk no longer knows.
+fn stray_directories(thread_dir: &std::path::Path, rows: &[thread::Row]) -> Result<Vec<String>> {
+    let mut strays = Vec::new();
+    for entry in
+        fs::read_dir(thread_dir).with_context(|| format!("cannot read {}", thread_dir.display()))?
+    {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !rows.iter().any(|row| row.repo == name) {
+            strays.push(name);
+        }
+    }
+    strays.sort();
+    Ok(strays)
+}
+
+fn summarize(repos: &[&str]) -> String {
+    if repos.is_empty() {
+        "none".to_string()
+    } else {
+        repos.join(", ")
+    }
 }

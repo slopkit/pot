@@ -61,7 +61,6 @@ fn switch_argv_creates_the_branch_with_base() {
             "--format=json",
         ]
     );
-    assert_eq!(argv.len(), 14);
 }
 
 #[test]
@@ -85,12 +84,11 @@ fn switch_argv_resumes_an_existing_branch_without_create() {
             "--format=json",
         ]
     );
-    assert_eq!(argv.len(), 11);
 }
 
 #[test]
 fn remove_argv_forces_branch_and_worktree_removal() {
-    let argv = pot::argv::remove_argv("wt", &ui_worktree(), "stack/t1");
+    let argv = pot::argv::remove_argv_for("wt", Path::new("/r/repos/ui"), "stack/t1");
 
     assert_eq!(
         argv,
@@ -105,7 +103,6 @@ fn remove_argv_forces_branch_and_worktree_removal() {
             "--yes",
         ]
     );
-    assert_eq!(argv.len(), 8);
 }
 
 #[test]
@@ -124,14 +121,12 @@ fn list_argv_asks_for_json_and_optionally_branches() {
             "--branches",
         ]
     );
-    assert_eq!(with_branches.len(), 6);
 
     let without_branches = pot::argv::list_argv("wt", clone, false);
     assert_eq!(
         without_branches,
         vec!["wt", "-C", "/r/repos/ui", "list", "--format=json"]
     );
-    assert_eq!(without_branches.len(), 5);
 }
 
 #[test]
@@ -151,18 +146,15 @@ fn up_argv_overrides_every_repo_then_runs_up() {
             "up",
         ]
     );
-    assert_eq!(argv.len(), 8);
 }
 
 #[test]
 fn down_and_test_argv_are_the_bare_devenv_commands() {
     let down = pot::argv::down_argv("devenv");
     assert_eq!(down, vec!["devenv", "down"]);
-    assert_eq!(down.len(), 2);
 
     let test = pot::argv::test_argv("devenv");
     assert_eq!(test, vec!["devenv", "test"]);
-    assert_eq!(test.len(), 2);
 }
 
 #[test]
