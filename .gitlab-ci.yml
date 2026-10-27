@@ -1,0 +1,18 @@
+stages: [test, build]
+
+default:
+  tags: [nix]
+  interruptible: true
+
+test:
+  stage: test
+  script:
+    - nix develop -c cargo test --locked
+    - nix develop -c cargo clippy --all-targets -- -D warnings
+    - nix develop -c cargo fmt --check
+
+build:
+  stage: build
+  script:
+    - nix build .#default
+    - ./result/bin/pot --version
