@@ -16,8 +16,16 @@ input override per worktree.
 
 ## Install
 
-Single binary, no Nix needed on the target (cram release, built on a `pot-v*`
-tag):
+### From source
+
+```sh
+nix build .#default && ./result/bin/pot --version
+```
+
+### Prebuilt binary
+
+The build publishes a single binary per release. The direct download needs a
+host that can run the artifact as-is:
 
 ```sh
 curl -fsSL -o pot \
@@ -25,29 +33,33 @@ curl -fsSL -o pot \
 chmod +x pot && ./pot --version
 ```
 
-On a machine that already has a read-only `/nix/store`, cram's default bwrap
-mechanism fails with `Can't mkdir /nix/store/<hash>: Read-only file system`.
-The artifact is not a closed closure: it carries the app path only, so the
-loader and glibc still come from the host store. Use the proot mechanism
-there:
+The artifact is not a closed closure. It carries the app path only, so the
+dynamic loader and glibc still come from the host `/nix/store`. On a machine
+whose `/nix/store` is the read-only mount from a container image, the default
+bubblewrap mechanism fails with:
+
+```
+Can't mkdir /nix/store/<hash>: Read-only file system
+```
+
+Run the same binary through proot instead:
 
 ```sh
 CRAM_MECHANISM=proot ./pot --version
 ```
 
-From source:
+If neither mechanism works, use the source build.
 
-```sh
-nix build .#default && ./result/bin/pot --version
-```
-
-Dev shell:
+## Development
 
 ```sh
 devenv shell        # rust, wt, curl, jq
 cargo test          # unit + integration (fake wt/devenv)
 bash tests/e2e.sh   # real wt + real devenv, throwaway stack in /tmp
 ```
+
+`devenv shell` provisions the toolchain from `devenv.nix`; `flake.nix` provides
+the same toolchain for `nix build`.
 
 ## Manifest
 
@@ -92,6 +104,38 @@ imports:
   - ui
 ```
 
+## Usage
+
+Start a thread:
+
+```sh
+pot up chat
+```
+
+This creates `threads/chat/rig` and `threads/chat/ui` on branch `stack/chat`,
+then runs:
+
+```sh
+devenv -o rig path:$PWD/threads/chat/rig -o ui path:$PWD/threads/chat/ui up
+```
+
+Nothing is committed to a meta repo, because there is none: the profile
+declares canonical inputs, and the thread overrides them. Canonical refs stay
+the pin; the override is what makes a thread editable.
+
+- `--thread t2` gives a second concurrent workspace with branch `stack/t2`.
+- `--branch` overrides the branch name; the thread name still defaults to the
+  profile name.
+- `--base` sets what new branches start from.
+- `--dry-run` prints every command it would run.
+- `pot down` stops the processes and keeps the worktrees.
+- `pot clean chat` removes worktrees and branches; refuses dirty ones unless
+  `--force`.
+- `pot ci chat` runs `devenv test` with **no** overrides: verification mode
+  against canonical refs, which is what CI runs.
+- `pot status` derives everything from the directories that exist plus
+  `wt list --format=json`. There is no state file.
+
 ## Commands
 
 ```
@@ -103,26 +147,17 @@ pot ci <profile>
 pot ls
 ```
 
-`pot up chat` creates `threads/chat/rig` and `threads/chat/ui` on branch
-`stack/chat`, then runs:
+| Command | Does |
+|---|---|
+| `up <profile>` | create or reuse each repo's worktree for the thread, then `devenv up` with one override per worktree |
+| `down <profile>` | run `devenv down` in the profile directory; worktrees stay |
+| `status [<thread>]` | print `REPO BRANCH STATE AHEAD PATH` per row, for one thread or all of them; `--json` prints one JSON array of rows |
+| `clean <thread>` | remove the thread's worktrees and branches, then `threads/<thread>`; refuses dirty worktrees and directories with no worktrunk row unless `--force`; `--dry-run` prints the commands and changes nothing |
+| `ci <profile>` | run `devenv test` in the profile directory against canonical refs |
+| `ls` | print `profiles:` with each profile's repos, then `threads:` with each thread's materialized repo count |
 
-```sh
-devenv -o rig path:$PWD/threads/chat/rig -o ui path:$PWD/threads/chat/ui up
-```
-
-Nothing is committed to the meta repo, because there is none: the profile
-declares canonical inputs, and the thread overrides them. Canonical refs stay
-the pin; the override is what makes a thread editable.
-
-- `--thread t2` gives a second concurrent workspace with branch `stack/t2`.
-- `--dry-run` prints every command it would run.
-- `pot down` stops the processes and keeps the worktrees.
-- `pot clean chat` removes worktrees and branches; refuses dirty ones unless
-  `--force`.
-- `pot ci chat` runs `devenv test` with **no** overrides: verification mode
-  against canonical refs, which is what CI runs.
-- `pot status` derives everything from the directories that exist plus
-  `wt list --format=json`. There is no state file.
+`state` and `ahead` in `pot status` come from worktrunk: dirty means
+uncommitted changes, `↑N` means commits ahead of upstream.
 
 ## Layout
 
@@ -142,3 +177,8 @@ threads/<thread>/<repo>/     worktree per repo, one branch across all
    `devenv` scripts that record argv.
 4. `tests/e2e.sh` — two throwaway repos, real worktrunk, real devenv,
    `pot up` → HTTP checks → `pot status` → `pot clean`.
+
+## More
+
+- `docs/superpowers/specs/2026-10-27-pot-stack-orchestrator.md` — design.
+- `docs/superpowers/plans/2026-10-27-pot-stack-orchestrator.md` — build plan.
