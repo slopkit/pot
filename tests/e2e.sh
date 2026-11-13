@@ -14,7 +14,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 E2E_DIR="${E2E_DIR:-/tmp/pot-e2e}"
-E2E_TIMEOUT="${E2E_TIMEOUT:-180}"
+E2E_TIMEOUT="${E2E_TIMEOUT:-600}"
 POT_BIN="$REPO_ROOT/target/debug/pot"
 UP_LOG="$E2E_DIR/pot-up.log"
 UP_PID=""

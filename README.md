@@ -312,11 +312,11 @@ cargo test          # unit + integration (fake wt/devenv/git)
 bash tests/e2e.sh   # real wt + real devenv, throwaway stack in /tmp
 ```
 
-A first e2e run builds a devenv shell, so allow more than the default 180s on a
-cold machine:
+A first e2e run builds a devenv shell. The script waits up to 600s for the two
+HTTP processes; override it on an unusually slow host:
 
 ```sh
-E2E_TIMEOUT=600 bash tests/e2e.sh
+E2E_TIMEOUT=900 bash tests/e2e.sh
 ```
 
 `devenv shell` provisions the toolchain from `devenv.nix`; `flake.nix` provides
