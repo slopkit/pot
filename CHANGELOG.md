@@ -4,8 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-This log starts after the `pot-v0.1.0` tag; the entries below came later and
-are unreleased.
+This is the project's first changelog. Entries under `Unreleased` cover the
+CLI as it stands, including commands that shipped in `pot-v0.1.0`.
 
 ### Added
 
