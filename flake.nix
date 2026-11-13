@@ -68,7 +68,6 @@
             rustfmt
             clippy
             worktrunk
-            devenv
             curl
             jq
             git

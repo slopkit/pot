@@ -10,7 +10,6 @@
 
   packages = with pkgs; [
     curl
-    devenv
     git
     jq
     worktrunk
