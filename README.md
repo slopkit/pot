@@ -336,5 +336,6 @@ that cram packs.
 
 ## More
 
+- `CHANGELOG.md` — user-visible changes.
 - `docs/superpowers/specs/2026-10-27-pot-stack-orchestrator.md` — design.
 - `docs/superpowers/plans/2026-10-27-pot-stack-orchestrator.md` — build plan.
