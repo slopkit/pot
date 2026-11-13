@@ -58,6 +58,29 @@ fn doctor_survives_a_missing_devenv_and_prints_the_hint() {
 }
 
 #[test]
+fn doctor_names_a_profile_repo_that_has_no_declaration() {
+    let stack = Stack::with_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[profiles.chat]
+repos = ["rig", "ghost"]
+"#,
+    );
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+    assert_eq!(out.status.code(), Some(1), "doctor: {:?}", out.status);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FAIL  profile chat"), "{stdout}");
+    assert!(stdout.contains("unknown repo(s) ghost"), "{stdout}");
+}
+
+#[test]
 fn doctor_json_is_one_machine_readable_report() {
     let stack = Stack::new();
 

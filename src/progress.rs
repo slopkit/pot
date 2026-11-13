@@ -111,7 +111,12 @@ impl Progress {
             eprintln!("pot: {label}");
             eprintln!("pot:   $ {}", cmd.display());
             let start = Instant::now();
+            let stop = Arc::new(AtomicBool::new(false));
+            let (handle, heartbeat) = spawn_heartbeat(label.clone(), Arc::clone(&stop));
             let result = runner.run(cmd);
+            stop.store(true, Ordering::Relaxed);
+            heartbeat.unpark();
+            join(handle);
             self.finish_plain(&label, start.elapsed(), result.is_ok());
             return result;
         }
@@ -192,6 +197,23 @@ impl Default for Progress {
     fn default() -> Progress {
         Progress::new(false)
     }
+}
+
+/// Long child processes in a captured log still need a sign of life.
+fn spawn_heartbeat(label: String, stop: Arc<AtomicBool>) -> (JoinHandle<()>, std::thread::Thread) {
+    let handle = thread::spawn(move || {
+        let mut total = Duration::ZERO;
+        loop {
+            thread::park_timeout(Duration::from_secs(15));
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            total += Duration::from_secs(15);
+            eprintln!("pot:   still running ({}s): {label}", total.as_secs());
+        }
+    });
+    let thread = handle.thread().clone();
+    (handle, thread)
 }
 
 fn join(handle: JoinHandle<()>) {

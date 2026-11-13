@@ -111,6 +111,23 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
     }
 
     for (name, profile) in &m.profiles {
+        let unknown: Vec<&str> = profile
+            .repos
+            .iter()
+            .filter(|repo| !m.repos.contains_key(repo.as_str()))
+            .map(String::as_str)
+            .collect();
+        if !unknown.is_empty() {
+            checks.push(Check::fail(
+                format!("profile {name}"),
+                format!(
+                    "profile references unknown repo(s) {}; declare them under [repos.<name>] in pot.toml",
+                    unknown.join(", ")
+                ),
+            ));
+            continue;
+        }
+
         let mut detail = profile.devenv_dir.display().to_string();
         if !profile.devenv_dir.is_dir() {
             checks.push(Check::fail(
