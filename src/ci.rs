@@ -6,14 +6,35 @@
 use anyhow::Result;
 
 use crate::argv;
+use crate::clone;
 use crate::config::Manifest;
-use crate::exec::{self, Cmd, Exec};
+use crate::exec::{self, Cmd, Exec, Runner};
+use crate::progress::Progress;
 
 /// Run `devenv test` in the profile directory. The child owns the terminal,
 /// and its exit code is pot's.
-pub fn ci(m: &Manifest, profile: &str, exe: &dyn Exec) -> Result<()> {
+pub fn ci(
+    m: &Manifest,
+    profile: &str,
+    progress: &Progress,
+    runner: &dyn Runner,
+    exe: &dyn Exec,
+) -> Result<()> {
     let resolved = m.profile(profile)?;
     let devenv = exec::devenv_bin();
-    let cmd = Cmd::new(argv::test_argv(&devenv)).with_cwd(resolved.devenv_dir);
+
+    clone::ensure_profile(m, profile, progress, runner, false)?;
+    exec::require_devenv()?;
+
+    let cmd = exec::non_interactive(
+        Cmd::new(argv::test_argv(&devenv)).with_cwd(resolved.devenv_dir.clone()),
+    );
+    progress.info(format!(
+        "profile {profile}: running devenv test against canonical refs in {}",
+        resolved.devenv_dir.display()
+    ));
+    progress.command(&cmd);
+    progress.info("handing the terminal to devenv; its output follows");
+    progress.finish();
     exe.exec(&cmd)
 }

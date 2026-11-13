@@ -227,6 +227,25 @@ impl std::fmt::Display for ConfigError {
     }
 }
 
+impl ConfigError {
+    /// One actionable line for the CLI to print after the error.
+    pub fn hint(&self) -> Option<&'static str> {
+        match self {
+            ConfigError::MissingManifest { .. } => {
+                Some("run from the stack root (the directory with pot.toml), or set POT_ROOT to it")
+            }
+            ConfigError::UnknownProfile { .. } => Some("run `pot ls` to list profiles"),
+            ConfigError::UnknownRepo { .. } => {
+                Some("declare the repo under [repos.<name>] in pot.toml")
+            }
+            ConfigError::UnknownThread { .. } => Some("run `pot ls` to list threads"),
+            ConfigError::InvalidThread { .. } => {
+                Some("thread names may contain letters, digits, '.', '_' and '-'")
+            }
+        }
+    }
+}
+
 impl std::error::Error for ConfigError {}
 
 /// True when the error came from the manifest or usage, so the caller should

@@ -1,9 +1,10 @@
 //! The two subprocess boundaries: run-and-capture, and replace-the-process.
 
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
 /// One subprocess invocation: argv, extra environment, working directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,10 +88,16 @@ pub struct SystemRunner;
 
 impl Runner for SystemRunner {
     fn run(&self, cmd: &Cmd) -> Result<Output> {
-        let output = cmd
-            .command()?
-            .output()
-            .with_context(|| format!("cannot run `{}`", cmd.display()))?;
+        let output = cmd.command()?.output().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!(
+                    "`{}` is not executable\nhint: install it, or point pot at it with an environment override",
+                    cmd.argv.first().map(String::as_str).unwrap_or("command")
+                )
+            } else {
+                anyhow::Error::new(err).context(format!("cannot run `{}`", cmd.display()))
+            }
+        })?;
         Ok(Output {
             status: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -124,6 +131,18 @@ impl Exec for SystemExec {
     }
 }
 
+/// Keep a foreground child from drawing its TUI into a pipe or a CI log.
+///
+/// The environment wins when the user set it, so a deliberate `DEVENV_TUI=1`
+/// or `DEVENV_TUI=false` is left alone.
+pub fn non_interactive(cmd: Cmd) -> Cmd {
+    if std::io::stdout().is_terminal() || std::env::var_os("DEVENV_TUI").is_some() {
+        cmd
+    } else {
+        cmd.with_env("DEVENV_TUI", "false")
+    }
+}
+
 /// The worktrunk executable: `POT_WT`, else `wt`.
 pub fn wt_bin() -> String {
     std::env::var("POT_WT").unwrap_or_else(|_| "wt".to_string())
@@ -132,6 +151,53 @@ pub fn wt_bin() -> String {
 /// The devenv executable: `POT_DEVENV`, else `devenv`.
 pub fn devenv_bin() -> String {
     std::env::var("POT_DEVENV").unwrap_or_else(|_| "devenv".to_string())
+}
+
+/// The git executable used only to create missing canonical clones: `POT_GIT`,
+/// else `git`.
+pub fn git_bin() -> String {
+    std::env::var("POT_GIT").unwrap_or_else(|_| "git".to_string())
+}
+
+/// True when `program` names a file we can run: a path, or a `PATH` entry.
+pub fn program_exists(program: &str) -> bool {
+    let path = Path::new(program);
+    if path.components().count() > 1 || path.is_absolute() {
+        return path.is_file();
+    }
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| dir.join(program).is_file())
+}
+
+/// Fail before any worktree is written when a required tool is missing.
+pub fn require(program: &str, hint: &str) -> Result<()> {
+    if program_exists(program) {
+        return Ok(());
+    }
+    bail!("`{program}` is not executable\nhint: {hint}")
+}
+
+pub fn require_wt() -> Result<()> {
+    require(
+        &wt_bin(),
+        "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT",
+    )
+}
+
+pub fn require_devenv() -> Result<()> {
+    require(
+        &devenv_bin(),
+        "install devenv (e.g. `nix profile add nixpkgs#devenv`) or set POT_DEVENV",
+    )
+}
+
+pub fn require_git() -> Result<()> {
+    require(
+        &git_bin(),
+        "install git (pot uses it to create missing canonical clones) or set POT_GIT",
+    )
 }
 
 /// Quote one argument so the printed line can be pasted into a shell.

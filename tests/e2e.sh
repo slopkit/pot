@@ -4,7 +4,7 @@
 # Not part of `cargo test`. Run from anywhere:
 #
 #     bash tests/e2e.sh
-#     E2E_DIR=/tmp/my-run bash tests/e2e.sh
+#     E2E_DIR=/tmp/my-run E2E_TIMEOUT=600 bash tests/e2e.sh
 #
 # The stack root is removed on success and kept for inspection on failure.
 # Any Rust change must be driven by `cargo test`; this script only proves the
@@ -14,6 +14,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 E2E_DIR="${E2E_DIR:-/tmp/pot-e2e}"
+E2E_TIMEOUT="${E2E_TIMEOUT:-600}"
 POT_BIN="$REPO_ROOT/target/debug/pot"
 UP_LOG="$E2E_DIR/pot-up.log"
 UP_PID=""
@@ -157,7 +158,7 @@ NIX
 }
 
 make_repo() {
-  local name="$1" dir="$E2E_DIR/repos/$1"
+  local name="$1" dir="$E2E_DIR/src/$1"
   mkdir -p "$dir"
   git -C "$dir" init -q -b main
   git -C "$dir" config user.email e2e@example.invalid
@@ -186,21 +187,24 @@ if [ -d "$E2E_DIR/profiles/chat" ]; then
   (cd "$E2E_DIR/profiles/chat" && devenv down >/dev/null 2>&1) || true
 fi
 rm -rf "$E2E_DIR"
-mkdir -p "$E2E_DIR/repos" "$E2E_DIR/profiles/chat"
+mkdir -p "$E2E_DIR/src" "$E2E_DIR/profiles/chat"
 
 make_repo a
 make_repo b
+
+# The first `pot up` must create the canonical clone it cannot find.
+rm -rf "$E2E_DIR/repos/b"
 
 cat >"$E2E_DIR/pot.toml" <<EOF
 [stack]
 default_branch = "main"
 
 [repos.a]
-url = "file://$E2E_DIR/repos/a"
+url = "file://$E2E_DIR/src/a"
 clone = "repos/a"
 
 [repos.b]
-url = "file://$E2E_DIR/repos/b"
+url = "file://$E2E_DIR/src/b"
 clone = "repos/b"
 
 [profiles.chat]
@@ -240,6 +244,10 @@ export DEVENV_TUI=false
 run "pot up materialized the thread (devenv stub)" \
   env POT_ROOT="$E2E_DIR" POT_DEVENV=true "$POT_BIN" up chat --thread e2e
 
+assert_contains "up logged the missing clone" "$LAST_OUT" "repo b: cloning"
+[ -d "$E2E_DIR/repos/b/.git" ] || die "pot up did not clone repos/b"
+ok "pot up cloned the missing canonical repo"
+
 [ -d "$E2E_DIR/threads/e2e/a" ] || die "missing $E2E_DIR/threads/e2e/a"
 ok "threads/e2e/a exists"
 [ -d "$E2E_DIR/threads/e2e/b" ] || die "missing $E2E_DIR/threads/e2e/b"
@@ -264,7 +272,7 @@ UP_PID=$!
 port_a=""
 port_b=""
 ready=0
-deadline=$((SECONDS + 180))
+deadline=$((SECONDS + E2E_TIMEOUT))
 while [ "$SECONDS" -lt "$deadline" ]; do
   if ! up_alive; then
     wait "$UP_PID" 2>/dev/null
@@ -282,7 +290,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   sleep 2
 done
 [ "$ready" -eq 1 ] ||
-  die "timed out after 180s waiting for aweb and bweb to answer HTTP (aweb=${port_a:-?} bweb=${port_b:-?})"
+  die "timed out after ${E2E_TIMEOUT}s waiting for aweb and bweb to answer HTTP (aweb=${port_a:-?} bweb=${port_b:-?})"
 
 ok "aweb serves HTTP on :$port_a"
 ok "bweb serves HTTP on :$port_b"

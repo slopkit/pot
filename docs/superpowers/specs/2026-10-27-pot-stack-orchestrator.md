@@ -40,6 +40,10 @@ orchestrator with two subprocess boundaries.
 6. **Hermetic subprocesses.** `WORKTRUNK_CONFIG_PATH` always points inside
    the root, so a user's `~/.config/worktrunk/config.toml` cannot change
    pot's behaviour.
+7. **A missing canonical clone is a precondition pot can fix.** `up`, `ci`,
+   and `clone` create `repos/<name>` with a plain `git clone <url> <path>`
+   when the checkout is absent. pot still writes no git plumbing and never
+   touches branches in the canonical clone.
 
 ## Manifest
 
@@ -75,6 +79,8 @@ pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]
 pot down <profile> [--thread <t>]
 pot status [<thread>] [--json]
 pot clean <thread> [--dry-run] [--force]
+pot clone <profile> [--dry-run]
+pot doctor [--json]
 pot ci <profile>
 pot ls
 ```
@@ -88,6 +94,11 @@ pot ls
   it reports every thread directory it finds.
 - `clean` removes a thread's worktrees and branches, then the thread
   directory. Refuses dirty worktrees unless `--force`.
+- `clone` creates missing canonical checkouts from the manifest URLs. `up`
+  and `ci` do the same automatically before they need the checkouts.
+- `doctor` is read-only: it checks `pot.toml`, `git`, `wt`, `devenv`, `nix`
+  (including flakes), profile directories, and canonical clones, then names
+  the fixing command for each failure. `--json` emits the same report.
 - `ci` runs `devenv test` in the profile directory with **no** overrides:
   verification mode against canonical refs.
 - `ls` lists profiles and threads.
@@ -95,6 +106,12 @@ pot ls
 Thread default: `<profile>`. Branch default: `stack/<thread>`.
 
 ## Subprocess contracts
+
+Git, once per repo whose `clone` path is missing:
+
+```
+git clone <url> <clone>
+```
 
 Worktrunk, one call per repo, from `clone`:
 

@@ -1,9 +1,13 @@
 # cram release manifest. `cram build --config cram.toml --app pot` packs the
-# flake output `.#pot` into one self-extracting binary (no Nix on the target).
+# flake output `.#static` into one self-extracting binary (no Nix on the target).
+#
+# `.#static` is a statically linked musl build. The artifact then has no host
+# glibc/libgcc dependency: a host store that changes underneath a dynamic
+# artifact used to fail with `libgcc_s.so.1: cannot open shared object file`.
 [[app]]
 name = "pot"
 version = "0.1.0"
 domain = "pot.slopkit.dev"
 channels = ["stable"]
-flake = ".#pot"
+flake = ".#static"
 bin = "bin/pot"

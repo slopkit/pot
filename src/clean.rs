@@ -10,6 +10,7 @@ use anyhow::{bail, Context, Result};
 use crate::argv;
 use crate::config::{ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
+use crate::progress::Progress;
 use crate::thread;
 
 /// Remove every worktree of the thread, then `threads/<thread>`.
@@ -24,6 +25,7 @@ pub fn clean(
     thread: &str,
     dry_run: bool,
     force: bool,
+    progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
     if !thread::is_plain_name(thread) {
@@ -33,9 +35,11 @@ pub fn clean(
         .into());
     }
     thread::names(m, Some(thread))?;
+    exec::require_wt()?;
 
     let thread_dir = m.root.join("threads").join(thread);
-    let rows = thread::rows(m, thread, runner)?;
+    progress.info(format!("thread {thread}: checking worktree state"));
+    let rows = thread::rows(m, thread, progress, runner)?;
 
     let dirty: Vec<&str> = rows
         .iter()
@@ -66,13 +70,14 @@ pub fn clean(
         };
         commands.push((
             row.repo.as_str(),
+            row.branch.clone(),
             Cmd::new(argv::remove_argv_for(&wt, &repo.clone, &row.branch))
                 .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string()),
         ));
     }
 
     if dry_run {
-        for (_, cmd) in &commands {
+        for (_, _, cmd) in &commands {
             println!("{}", cmd.display());
         }
         println!(
@@ -83,8 +88,11 @@ pub fn clean(
     }
 
     let mut removed: Vec<&str> = Vec::with_capacity(commands.len());
-    for (repo, cmd) in &commands {
-        let output = match runner.run(cmd) {
+    for (repo, branch, cmd) in &commands {
+        progress.info(format!(
+            "repo {repo}: removing worktree and branch {branch}"
+        ));
+        let output = match progress.run(runner, cmd, format!("repo {repo}: removing worktree")) {
             Ok(output) => output,
             Err(err) => bail!(
                 "`{}` could not run: {err:#}\nremoved: {}",
@@ -112,6 +120,10 @@ pub fn clean(
 
     fs::remove_dir_all(&thread_dir)
         .with_context(|| format!("cannot remove {}", thread_dir.display()))?;
+    progress.info(format!(
+        "thread {thread}: removed ({} worktree(s))",
+        removed.len()
+    ));
     Ok(())
 }
 

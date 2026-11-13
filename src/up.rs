@@ -6,14 +6,18 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::argv;
+use crate::clone;
 use crate::config::Manifest;
 use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::plan::{self, Worktree};
+use crate::progress::Progress;
 
 /// Materialize every worktree of the thread, then exec `devenv … up`.
 ///
 /// A dry run still asks worktrunk which branches exist, so the printed switch
-/// line is the one the real run would use; it spawns nothing else.
+/// line is the one the real run would use; it spawns nothing else. Missing
+/// canonical clones are reported (and created on a real run) before worktrunk
+/// is asked to branch from them.
 #[allow(clippy::too_many_arguments)]
 pub fn up(
     m: &Manifest,
@@ -22,6 +26,7 @@ pub fn up(
     branch: Option<&str>,
     base: Option<&str>,
     dry_run: bool,
+    progress: &Progress,
     runner: &dyn Runner,
     exe: &dyn Exec,
 ) -> Result<()> {
@@ -31,10 +36,56 @@ pub fn up(
     let config = m.root.join(".pot/worktrunk.toml");
     let mut materialized: Vec<&Worktree> = Vec::new();
 
-    for worktree in &plan.worktrees {
+    exec::require_wt()?;
+    if !dry_run {
+        exec::require_devenv()?;
+    }
+
+    // One phase for the thread itself, one per repo, one to hand off to devenv.
+    let total = plan.worktrees.len() + 2;
+    progress.phase(
+        1,
+        total,
+        format!(
+            "thread \"{}\" on branch {} ({} repo(s))",
+            plan.thread,
+            plan.branch,
+            plan.worktrees.len()
+        ),
+    );
+
+    for (index, worktree) in plan.worktrees.iter().enumerate() {
+        progress.phase(index + 2, total, format!("repo {}", worktree.repo));
+
+        if !clone::is_git_checkout(&worktree.clone) {
+            clone::ensure_repo(m, &worktree.repo, progress, runner, dry_run)?;
+            if dry_run {
+                // The branch cannot exist in a clone that does not exist yet,
+                // so print the create form without asking worktrunk.
+                let switch = Cmd::new(argv::switch_argv(
+                    &wt,
+                    &m.root,
+                    worktree,
+                    &plan.branch,
+                    &worktree.base,
+                    true,
+                ))
+                .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
+                println!("{}", exec::shell_join(&switch.argv));
+                continue;
+            }
+        }
+
         let list = Cmd::new(argv::list_argv(&wt, &worktree.clone, true))
             .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
-        let output = match runner.run(&list) {
+        let output = match progress.run(
+            runner,
+            &list,
+            format!(
+                "repo {}: checking whether {} exists",
+                worktree.repo, plan.branch
+            ),
+        ) {
             Ok(output) => output,
             Err(err) => return Err(spawn_failure(&list, &err, &materialized)),
         };
@@ -69,7 +120,24 @@ pub fn up(
             continue;
         }
 
-        let output = match runner.run(&switch) {
+        progress.info(if create {
+            format!(
+                "repo {}: creating {} from {}",
+                worktree.repo, plan.branch, worktree.base
+            )
+        } else {
+            format!("repo {}: resuming {}", worktree.repo, plan.branch)
+        });
+        let output = match progress.run(
+            runner,
+            &switch,
+            format!(
+                "repo {}: {} worktree at {}",
+                worktree.repo,
+                if create { "creating" } else { "resuming" },
+                worktree.path.display()
+            ),
+        ) {
             Ok(output) => output,
             Err(err) => return Err(spawn_failure(&switch, &err, &materialized)),
         };
@@ -88,13 +156,21 @@ pub fn up(
     }
 
     let cmd = Cmd::new(argv::up_argv(&devenv, &plan)).with_cwd(plan.devenv_dir.clone());
+    progress.phase(total, total, "devenv");
     if dry_run {
         println!("{}", cmd.display());
         return Ok(());
     }
 
+    progress.info(format!(
+        "starting the stack in {}",
+        plan.devenv_dir.display()
+    ));
+    progress.command(&cmd);
+    progress.info("handing the terminal to devenv; its output follows");
+    progress.finish();
     std::io::stdout().flush()?;
-    exe.exec(&cmd)
+    exe.exec(&exec::non_interactive(cmd))
 }
 
 /// A subprocess that ran and failed: the command, what already exists, and the

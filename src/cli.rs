@@ -5,6 +5,10 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "pot", version, about = "Stack orchestrator")]
 pub struct Args {
+    /// Suppress progress; errors still print. `POT_QUIET=1` does the same.
+    #[arg(long, global = true)]
+    pub quiet: bool,
+
     #[command(subcommand)]
     pub command: Command,
 }
@@ -42,6 +46,19 @@ pub enum Command {
         dry_run: bool,
         #[arg(long)]
         force: bool,
+    },
+    /// Clone the canonical repos a profile needs, if missing
+    Clone {
+        profile: String,
+        /// Print the clone commands without creating anything
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
+    /// Check this host and stack before the first `pot up`
+    Doctor {
+        /// Emit one JSON report instead of the aligned lines
+        #[arg(long)]
+        json: bool,
     },
     /// Verify the stack against canonical refs
     Ci { profile: String },
