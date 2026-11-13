@@ -141,6 +141,28 @@ devenv test
 Executable overrides for tests: `POT_WT` (default `wt`), `POT_DEVENV`
 (default `devenv`), `POT_ROOT` (default: walk up from cwd for `pot.toml`).
 
+## Progress and output
+
+The first `pot up` on a host is slow: devenv evaluates the profile and builds
+the shell. pot reports what it is doing while that happens, and keeps the
+machine-readable output clean.
+
+- Progress and warnings go to stderr. stdout carries results: the `pot status`
+  table, `--json` documents, `--dry-run` command lists, the `pot doctor`
+  report, the `repo -> path` line `pot up` prints when a worktree is ready,
+  and whatever `pot down` forwards from the devenv child.
+- A terminal gets a phase line (`▸ [2/4] repo rig`), then a spinner for the
+  running action with its label and elapsed time. A pipe gets one plain line
+  per action plus the command about to run, an `ok in 0.4s` line when the
+  action finishes, and a `still running (15s)` heartbeat every 15 seconds
+  while a long child runs, so an agent or CI log reads as text.
+- `--quiet` and `POT_QUIET=1` suppress progress; warnings and errors still
+  print. `POT_NO_TUI=1` forces the plain log on a terminal, and `NO_COLOR=1`
+  drops colour without changing layout.
+- When stdout is not a terminal and `DEVENV_TUI` is unset, the foreground
+  devenv child gets `DEVENV_TUI=false`. An explicit `DEVENV_TUI` value is left
+  alone.
+
 ## Error handling
 
 - Missing `pot.toml`, unknown profile, unknown repo: exit 2 with a message
