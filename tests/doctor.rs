@@ -21,7 +21,8 @@ fn doctor_reports_a_working_host_and_clean_stack() {
     assert!(stdout.contains("ok    wt"), "{stdout}");
     assert!(stdout.contains("ok    devenv"), "{stdout}");
     assert!(stdout.contains("ok    repo rig"), "{stdout}");
-    assert!(stdout.contains("0 failed"), "{stdout}");
+    assert!(stdout.contains("pot doctor:"), "{stdout}");
+    assert!(!stdout.contains("FAIL"), "{stdout}");
 }
 
 #[test]
