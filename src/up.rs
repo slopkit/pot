@@ -167,6 +167,7 @@ pub fn up(
         plan.devenv_dir.display()
     ));
     progress.command(&cmd);
+    progress.info("handing the terminal to devenv; its output follows");
     progress.finish();
     std::io::stdout().flush()?;
     exe.exec(&exec::non_interactive(cmd))

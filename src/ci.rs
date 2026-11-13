@@ -34,6 +34,7 @@ pub fn ci(
         resolved.devenv_dir.display()
     ));
     progress.command(&cmd);
+    progress.info("handing the terminal to devenv; its output follows");
     progress.finish();
     exe.exec(&cmd)
 }
