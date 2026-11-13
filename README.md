@@ -12,7 +12,8 @@ Holds a stack of repositories, cooks it into a running dev environment.
 
 pot writes no git plumbing and evaluates no Nix. It reads a manifest, creates
 one worktree per repo for the current task ("thread"), and runs devenv with an
-input override per worktree.
+input override per worktree. The only git command it runs is `git clone` for a
+canonical checkout that does not exist yet.
 
 pot also never installs Nix, edits `~/.config/nix`, or repairs a store. Setup is
 explicit. `pot doctor` tells you which layer is missing and the command that
