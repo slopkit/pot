@@ -50,11 +50,13 @@ pub enum Command {
     /// Clone the canonical repos a profile needs, if missing
     Clone {
         profile: String,
+        /// Print the clone commands without creating anything
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
     /// Check this host and stack before the first `pot up`
     Doctor {
+        /// Emit one JSON report instead of the aligned lines
         #[arg(long)]
         json: bool,
     },
