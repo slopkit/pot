@@ -6,14 +6,26 @@ use crate::argv;
 use crate::config::Manifest;
 use crate::exec::{self, Cmd, Runner};
 use crate::plan;
+use crate::progress::Progress;
 
 /// Run `devenv down` in the profile directory.
-pub fn down(m: &Manifest, profile: &str, thread: Option<&str>, runner: &dyn Runner) -> Result<()> {
+pub fn down(
+    m: &Manifest,
+    profile: &str,
+    thread: Option<&str>,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
     let plan = plan::thread_plan(m, profile, thread, None, None)?;
     let devenv = exec::devenv_bin();
     let cmd = Cmd::new(argv::down_argv(&devenv)).with_cwd(plan.devenv_dir.clone());
 
-    let output = runner.run(&cmd)?;
+    exec::require_devenv()?;
+    progress.info(format!(
+        "stopping the stack in {} (worktrees stay)",
+        plan.devenv_dir.display()
+    ));
+    let output = progress.run(runner, &cmd, "devenv down")?;
     if !output.success() {
         let tail = output.stderr_tail(20);
         let tail = if tail.trim().is_empty() {
@@ -35,5 +47,6 @@ pub fn down(m: &Manifest, profile: &str, thread: Option<&str>, runner: &dyn Runn
     if !output.stderr.is_empty() {
         eprint!("{}", output.stderr);
     }
+    progress.info(format!("thread {}: stopped; worktrees remain", plan.thread));
     Ok(())
 }

@@ -1,0 +1,72 @@
+mod helpers;
+
+use helpers::Stack;
+
+#[test]
+fn doctor_reports_a_working_host_and_clean_stack() {
+    let stack = Stack::new();
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+    assert!(
+        out.status.success(),
+        "doctor: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("ok    pot"), "{stdout}");
+    assert!(stdout.contains("ok    manifest"), "{stdout}");
+    assert!(stdout.contains("ok    git"), "{stdout}");
+    assert!(stdout.contains("ok    wt"), "{stdout}");
+    assert!(stdout.contains("ok    devenv"), "{stdout}");
+    assert!(stdout.contains("ok    repo rig"), "{stdout}");
+    assert!(stdout.contains("0 failed"), "{stdout}");
+}
+
+#[test]
+fn doctor_names_a_missing_clone_and_the_fixing_command() {
+    let stack = Stack::new();
+    stack.remove_clone("ui");
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+    assert_eq!(out.status.code(), Some(1), "doctor: {:?}", out.status);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FAIL  repo ui"), "{stdout}");
+    assert!(stdout.contains("pot clone chat"), "{stdout}");
+    assert!(stdout.contains("1 failed"), "{stdout}");
+}
+
+#[test]
+fn doctor_survives_a_missing_devenv_and_prints_the_hint() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["doctor"])
+        .env("POT_DEVENV", stack.root().join("no-devenv"))
+        .output()
+        .expect("run pot");
+    assert_eq!(out.status.code(), Some(1), "doctor: {:?}", out.status);
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FAIL  devenv"), "{stdout}");
+    assert!(
+        stdout.contains("nix profile add nixpkgs#devenv"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn doctor_json_is_one_machine_readable_report() {
+    let stack = Stack::new();
+
+    let out = stack.pot(&["doctor", "--json"]).output().expect("run pot");
+    assert!(out.status.success(), "doctor: {:?}", out.status);
+
+    let value: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("doctor --json is valid JSON");
+    assert_eq!(value["ok"], serde_json::Value::Bool(true));
+    assert_eq!(value["failed"], 0);
+    assert!(value["checks"].as_array().expect("checks array").len() >= 5);
+}

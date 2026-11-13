@@ -231,6 +231,34 @@ fn up_materializes_each_repo_then_execs_devenv() {
         stdout.contains(&format!("ui -> {}", wt_path("ui"))),
         "{stdout}"
     );
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("pot: [1/4] thread \"chat\""), "{stderr}");
+    assert!(stderr.contains("pot: [2/4] repo rig"), "{stderr}");
+    assert!(
+        stderr.contains("pot: repo rig: checking whether"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("pot:   $ "), "{stderr}");
+}
+
+#[test]
+fn quiet_suppresses_progress_but_keeps_the_dry_run_plan() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["up", "chat", "--dry-run"])
+        .env("POT_QUIET", "1")
+        .output()
+        .expect("run pot");
+    assert!(out.status.success(), "status: {:?}", out.status);
+
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("pot:"),
+        "quiet mode printed progress: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!out.stdout.is_empty(), "quiet hid the dry-run plan");
 }
 
 #[test]

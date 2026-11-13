@@ -7,15 +7,23 @@ use anyhow::Result;
 
 use crate::config::Manifest;
 use crate::exec::Runner;
+use crate::progress::Progress;
 use crate::thread::{self, Row};
 
 /// Print one table per thread, or one JSON array of every row.
-pub fn status(m: &Manifest, thread: Option<&str>, json: bool, runner: &dyn Runner) -> Result<()> {
+pub fn status(
+    m: &Manifest,
+    thread: Option<&str>,
+    json: bool,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
     let names = thread::names(m, thread)?;
     let multiple = names.len() > 1;
     let mut report = Vec::with_capacity(names.len());
     for name in names {
-        report.push((name.clone(), thread::rows(m, &name, runner)?));
+        progress.info(format!("thread {name}: reading worktree state"));
+        report.push((name.clone(), thread::rows(m, &name, progress, runner)?));
     }
 
     let mut out = io::stdout().lock();

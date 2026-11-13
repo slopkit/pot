@@ -12,8 +12,10 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::argv;
+use crate::clone;
 use crate::config::{ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
+use crate::progress::Progress;
 
 /// One repo's state inside a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -75,7 +77,12 @@ pub fn names(m: &Manifest, thread: Option<&str>) -> Result<Vec<String>> {
 }
 
 /// One row per manifest repo that has a directory in the thread.
-pub fn rows(m: &Manifest, thread: &str, runner: &dyn Runner) -> Result<Vec<Row>> {
+pub fn rows(
+    m: &Manifest,
+    thread: &str,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<Vec<Row>> {
     let wt = exec::wt_bin();
     let config = m.root.join(".pot/worktrunk.toml");
     let thread_dir = m.root.join("threads").join(thread);
@@ -88,9 +95,16 @@ pub fn rows(m: &Manifest, thread: &str, runner: &dyn Runner) -> Result<Vec<Row>>
         }
         let path = fs::canonicalize(&path).unwrap_or(path);
 
+        if !clone::is_git_checkout(&entry.clone) {
+            bail!(
+                "repo '{repo}' has no canonical clone at {}\nhint: run `pot clone <profile>` (or `pot up <profile>`) to create it",
+                entry.clone.display()
+            );
+        }
+
         let cmd = Cmd::new(argv::list_argv(&wt, &entry.clone, false))
             .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
-        let output = runner.run(&cmd)?;
+        let output = progress.run(runner, &cmd, format!("repo {repo}: reading worktree state"))?;
         if !output.success() {
             bail!(
                 "`{}` for repo '{repo}' in thread '{thread}' exited {}\n{}",

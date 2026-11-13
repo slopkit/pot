@@ -33,6 +33,10 @@ devenv_dir = "profiles/chat"
 
 const SCRIPT: &str = r#"#!/bin/sh
 : "${ARGV_LOG:=/dev/null}"
+if [ "${1:-}" = "--version" ]; then
+  printf '%s\n' "${FAKE_VERSION:-fake 0.0.0}"
+  exit 0
+fi
 {
   printf '%s\n' "$0" "$@"
   printf 'WORKTRUNK_CONFIG_PATH=%s\n' "${WORKTRUNK_CONFIG_PATH-}"
@@ -43,11 +47,17 @@ const SCRIPT: &str = r#"#!/bin/sh
 sub=other
 for a in "$@"; do
   case "$a" in
-    list|switch|remove) sub="$a"; break ;;
+    list|switch|remove|clone) sub="$a"; break ;;
   esac
 done
 
 case "$sub" in
+  clone)
+    target=
+    for a in "$@"; do target="$a"; done
+    mkdir -p "$target/.git"
+    exit 0
+    ;;
   list)
     if [ -n "${LIST_JSON_DIR:-}" ]; then
       clone=
@@ -96,6 +106,7 @@ pub struct Stack {
     pub log: PathBuf,
     pub wt: PathBuf,
     pub devenv: PathBuf,
+    pub git: PathBuf,
 }
 
 impl Stack {
@@ -107,16 +118,34 @@ impl Stack {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(dir.path().join("pot.toml"), text).expect("write manifest");
         fs::create_dir_all(dir.path().join(".pot")).expect("create .pot");
-        fs::create_dir_all(dir.path().join("profiles/chat")).expect("create profile dir");
+        for profile in manifest_profiles(text) {
+            let profile_dir = dir.path().join("profiles").join(&profile);
+            fs::create_dir_all(&profile_dir).expect("create profile dir");
+            fs::write(profile_dir.join("devenv.yaml"), "inputs: {}\n").expect("write devenv.yaml");
+            fs::write(profile_dir.join("devenv.nix"), "{ ... }:\n{\n}\n")
+                .expect("write devenv.nix");
+        }
+        for repo in manifest_repos(text) {
+            fs::create_dir_all(dir.path().join("repos").join(&repo).join(".git"))
+                .expect("create fake canonical clone");
+        }
         let wt = write_script(dir.path(), "fake-wt");
         let devenv = write_script(dir.path(), "fake-devenv");
+        let git = write_script(dir.path(), "fake-git");
         let log = dir.path().join("argv.log");
         Stack {
             dir,
             log,
             wt,
             devenv,
+            git,
         }
+    }
+
+    /// Remove a canonical clone so a test can prove `pot up` recreates it.
+    pub fn remove_clone(&self, repo: &str) {
+        let path = self.root().join("repos").join(repo);
+        let _ = fs::remove_dir_all(path);
     }
 
     pub fn root(&self) -> &Path {
@@ -189,8 +218,12 @@ exit 0
             .current_dir(self.root())
             .env("POT_WT", &self.wt)
             .env("POT_DEVENV", &self.devenv)
+            .env("POT_GIT", &self.git)
             .env("ARGV_LOG", &self.log)
             .env_remove("POT_ROOT")
+            .env_remove("POT_QUIET")
+            .env_remove("POT_NO_TUI")
+            .env_remove("FAKE_VERSION")
             .env_remove("WORKTRUNK_CONFIG_PATH")
             .env_remove("FIXTURE_JSON")
             .env_remove("FIXTURE_EXIT")
@@ -348,6 +381,31 @@ pub fn list_payload(
         ],
     })
     .to_string()
+}
+
+/// Names declared as `[<section>.<name>]` in a test manifest.
+fn manifest_section(text: &str, section: &str) -> Vec<String> {
+    let prefix = format!("[{section}.");
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            if let Some(name) = rest.strip_suffix(']') {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
+/// Repo names declared as `[repos.<name>]`, so the harness can pre-create the
+/// canonical checkouts a real stack would already have.
+fn manifest_repos(text: &str) -> Vec<String> {
+    manifest_section(text, "repos")
+}
+
+fn manifest_profiles(text: &str) -> Vec<String> {
+    manifest_section(text, "profiles")
 }
 
 fn write_script(dir: &Path, name: &str) -> PathBuf {

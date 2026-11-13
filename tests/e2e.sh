@@ -4,7 +4,7 @@
 # Not part of `cargo test`. Run from anywhere:
 #
 #     bash tests/e2e.sh
-#     E2E_DIR=/tmp/my-run bash tests/e2e.sh
+#     E2E_DIR=/tmp/my-run E2E_TIMEOUT=600 bash tests/e2e.sh
 #
 # The stack root is removed on success and kept for inspection on failure.
 # Any Rust change must be driven by `cargo test`; this script only proves the
@@ -14,6 +14,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 E2E_DIR="${E2E_DIR:-/tmp/pot-e2e}"
+E2E_TIMEOUT="${E2E_TIMEOUT:-180}"
 POT_BIN="$REPO_ROOT/target/debug/pot"
 UP_LOG="$E2E_DIR/pot-up.log"
 UP_PID=""
@@ -264,7 +265,7 @@ UP_PID=$!
 port_a=""
 port_b=""
 ready=0
-deadline=$((SECONDS + 180))
+deadline=$((SECONDS + E2E_TIMEOUT))
 while [ "$SECONDS" -lt "$deadline" ]; do
   if ! up_alive; then
     wait "$UP_PID" 2>/dev/null
@@ -282,7 +283,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   sleep 2
 done
 [ "$ready" -eq 1 ] ||
-  die "timed out after 180s waiting for aweb and bweb to answer HTTP (aweb=${port_a:-?} bweb=${port_b:-?})"
+  die "timed out after ${E2E_TIMEOUT}s waiting for aweb and bweb to answer HTTP (aweb=${port_a:-?} bweb=${port_b:-?})"
 
 ok "aweb serves HTTP on :$port_a"
 ok "bweb serves HTTP on :$port_b"

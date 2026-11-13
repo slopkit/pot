@@ -22,3 +22,5 @@ build:
   script:
     - nix build .#default
     - ./result/bin/pot --version
+    - nix build .#static
+    - ./result/bin/pot --version
