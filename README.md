@@ -178,12 +178,16 @@ pot up agency --thread t2
 
 ## Progress and logs
 
-- Progress goes to **stderr**. stdout stays reserved for the status table,
-  `--json`, and `--dry-run` command lists.
-- On a TTY, pot draws a small spinner with the current action, phase, and
-  elapsed time: `⠹ [2/4] repo rig · creating stack/agency · 12.4s`.
+- Progress and warnings go to **stderr**. stdout carries results: the status
+  table, `--json`, `--dry-run` command lists, the `pot doctor` report, and the
+  `repo -> path` line when a worktree is ready.
+- On a TTY, pot prints a phase line (`▸ [2/4] repo rig`), then a small
+  spinner for the current action and elapsed time
+  (`⠹ creating stack/agency · 12.4s`).
 - Through a pipe (agents, CI, `2>build.log`), pot prints one line per action
-  plus the exact command: `pot: repo rig: creating stack/agency`.
+  plus the exact command (`pot: repo rig: creating stack/agency`), then
+  `pot: ok in 0.4s` when the action finishes, and a
+  `pot: still running (15s)` heartbeat while a long child runs.
 - `--quiet` or `POT_QUIET=1` suppresses progress; errors still print.
 - `POT_NO_TUI=1` keeps the plain log on a TTY.
 - `NO_COLOR=1` removes colour without changing the layout.
@@ -191,7 +195,7 @@ pot up agency --thread t2
   `DEVENV_TUI=false` for the foreground `devenv` child, so a CI log does not
   contain terminal control codes.
 
-The old `repo -> path` line is still printed on stdout when a worktree is
+The old `repo -> path` line keeps its place on stdout when a worktree is
 ready, so existing scripts keep working.
 
 ## Helpful overrides
