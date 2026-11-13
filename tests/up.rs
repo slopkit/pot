@@ -450,6 +450,27 @@ fn down_exits_1_when_the_child_fails() {
 }
 
 #[test]
+fn a_missing_devenv_fails_before_any_worktree_is_created() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .env("POT_DEVENV", stack.root().join("no-devenv"))
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("devenv"), "{stderr}");
+    assert!(stderr.contains("POT_DEVENV"), "{stderr}");
+    assert!(
+        stack.calls().is_empty(),
+        "up touched worktrees without devenv: {:?}",
+        stack.calls()
+    );
+}
+
+#[test]
 fn a_traversal_thread_name_is_a_usage_error() {
     let stack = Stack::new();
 
