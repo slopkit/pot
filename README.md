@@ -87,7 +87,9 @@ From inside a thread, `pot status` and `pot down` use that thread by default. Fr
 | `pot ci <profile>` | Run `devenv test` in the profile directory against canonical refs, with no thread overrides. |
 | `pot ls` | List profiles and threads. |
 
-The default thread is the profile name. The default branch is `stack/<thread>`. Worktrees live at `threads/<thread>/<repo>`.
+`pot up` defaults to the thread named after the profile. `pot status` and `pot down` use the thread containing the current directory first; `pot down` then falls back to the profile name, and `pot status` falls back to every thread. The default branch is `stack/<thread>`. Worktrees live at `threads/<thread>/<repo>`.
+
+`--quiet` (or `POT_QUIET=1`) silences progress on stderr; results, warnings, and errors still print.
 
 ## Run two threads
 
