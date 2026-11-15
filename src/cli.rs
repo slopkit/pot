@@ -97,9 +97,9 @@ pub enum Command {
     },
     /// Check this host and stack before the first `pot up`
     ///
-    /// Read-only. Checks pot.toml, git, wt, devenv 2.4 or newer, nix with
-    /// flakes, profile directories, and canonical clones. Names the command
-    /// that fixes each failure.
+    /// Read-only. Checks pot.toml, git, wt, devenv 2.4 or newer, profile
+    /// directories, and canonical clones. Names the command that fixes each
+    /// failure.
     Doctor {
         /// Emit one JSON report instead of the aligned lines
         #[arg(long)]

@@ -7,9 +7,11 @@ pot owns the stack manifest and the thread layout. It calls `devenv` for environ
 ## Requirements
 
 - `git`
-- worktrunk (`wt`)
-- devenv 2.4 or newer, the first version with the `--from` option pot uses
-- Nix with flakes enabled, when your devenv configuration needs it
+- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs worktrunk (`wt`) and devenv 2.4 or newer on `PATH`.
+
+The released `pot` artifact is a cram binary that carries `pot`, devenv 2.4 or newer, and worktrunk. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
+
+devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
 
 `pot doctor` checks these tools, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
 
@@ -18,10 +20,13 @@ pot owns the stack manifest and the thread layout. It calls `devenv` for environ
 From a checkout, with Nix installed:
 
 ```console
-$ nix build .#pot
+$ nix build .#pot              # pot only; uses devenv and wt from PATH
+$ nix build .#cram             # the release bundle: pot + devenv + worktrunk
 $ ./result/bin/pot --version
-pot 0.2.0
+pot 0.3.0
 ```
+
+CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
 
 `Cargo.toml` declares Rust 1.79 as the minimum version. `rust-toolchain.toml` pins 1.99.0 for development.
 

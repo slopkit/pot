@@ -18,6 +18,7 @@
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
         craneLib = crane.mkLib pkgs;
         src = craneLib.cleanCargoSource ./.;
         commonArgs = {
@@ -53,13 +54,31 @@
             meta.mainProgram = "pot";
           }
         );
+
+        # `cram build` packs this directory tree: the static pot, plus the two
+        # tools pot executes. A host needs git; the artifact carries the rest.
+        # One `bin` directory keeps every binary on the PATH cram builds for the
+        # app.
+        cramEnv = pkgs.buildEnv {
+          name = "pot-${version}-cram";
+          pathsToLink = [ "/bin" ];
+          paths = [
+            potStatic
+            pkgs.devenv
+            pkgs.worktrunk
+          ];
+          meta = {
+            description = "pot, devenv, and worktrunk in one self-extracting binary";
+            mainProgram = "pot";
+          };
+        };
       in
       {
         packages.default = pot;
         packages.pot = pot;
         # `cram.toml` packs this output: one self-contained Linux binary.
         packages.static = potStatic;
-        packages.cram = potStatic;
+        packages.cram = cramEnv;
 
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [

@@ -159,6 +159,13 @@ pub fn git_bin() -> String {
     std::env::var("POT_GIT").unwrap_or_else(|_| "git".to_string())
 }
 
+/// True when pot runs from a cram artifact, which bundles devenv and
+/// worktrunk. A missing bundled tool then points at the artifact, not at a
+/// package manager.
+pub fn cram_artifact() -> bool {
+    std::env::var_os("CRAM_SELF").is_some()
+}
+
 /// True when `program` names a file we can run: a path, or a `PATH` entry.
 pub fn program_exists(program: &str) -> bool {
     let path = Path::new(program);
@@ -180,17 +187,11 @@ pub fn require(program: &str, hint: &str) -> Result<()> {
 }
 
 pub fn require_wt() -> Result<()> {
-    require(
-        &wt_bin(),
-        "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT",
-    )
+    require(&wt_bin(), &wt_hint())
 }
 
 pub fn require_devenv() -> Result<()> {
-    require(
-        &devenv_bin(),
-        "install devenv (e.g. `nix profile add nixpkgs#devenv`) or set POT_DEVENV",
-    )
+    require(&devenv_bin(), &devenv_hint())
 }
 
 pub fn require_git() -> Result<()> {
@@ -198,6 +199,29 @@ pub fn require_git() -> Result<()> {
         &git_bin(),
         "install git (pot uses it to create missing canonical clones) or set POT_GIT",
     )
+}
+
+/// The fixing command for a missing `wt`.
+pub fn wt_hint() -> String {
+    if cram_artifact() {
+        "the pot artifact bundles worktrunk but `wt` is not on the PATH it \
+         built; reinstall the artifact or set POT_WT"
+            .to_string()
+    } else {
+        "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT".to_string()
+    }
+}
+
+/// The fixing command for a missing `devenv`.
+pub fn devenv_hint() -> String {
+    if cram_artifact() {
+        "the pot artifact bundles devenv 2.4 or newer but `devenv` is not on \
+         the PATH it built; reinstall the artifact or set POT_DEVENV"
+            .to_string()
+    } else {
+        "install devenv 2.4 or newer (e.g. `nix profile add nixpkgs#devenv`) or set POT_DEVENV"
+            .to_string()
+    }
 }
 
 /// Quote one argument so the printed line can be pasted into a shell.

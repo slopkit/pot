@@ -114,9 +114,8 @@ pot ls
 - `clone` creates missing canonical checkouts from the manifest URLs. `up`
   and `ci` do the same automatically before they need the checkouts.
 - `doctor` is read-only: it checks `pot.toml`, `git`, `wt`, `devenv` 2.4 or
-  newer, `nix` (including flakes), profile directories, and canonical clones,
-  then names the fixing command for each failure. `--json` emits the same
-  report.
+  newer, profile directories, and canonical clones, then names the fixing
+  command for each failure. `--json` emits the same report.
 - `ci` runs `devenv test` in the profile directory with **no** overrides:
   verification mode against canonical refs.
 - `ls` lists profiles and threads.
@@ -177,6 +176,17 @@ must be absolute or live under the thread project.
 Executable overrides for tests: `POT_WT` (default `wt`), `POT_DEVENV`
 (default `devenv`), `POT_GIT` (default `git`), `POT_ROOT` (default: walk up
 from cwd for `pot.toml`).
+
+The released artifact is a cram binary built from `.#cram`, which carries
+`devenv` and `worktrunk` beside `pot`. cram puts the payload's `bin`
+directories first on `PATH`, so the bundled tools win over host installs; the
+`POT_*` overrides still take precedence. `nix build .#pot` produces the same
+orchestrator without the bundled tools.
+
+pot never invokes `nix`: devenv 2.4 links `libnix` and opens the store in
+process. On a host with `/nix/store` that is the host store. When the host has
+none, cram binds its private store at `/nix/store` with writable state at
+`/nix/var/nix`, so devenv can evaluate and build into it.
 
 ## Progress and output
 
