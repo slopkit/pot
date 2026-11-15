@@ -188,9 +188,10 @@ orchestrator without the bundled tools.
 pot never invokes `nix`: devenv 2.4 links `libnix` and opens the store in
 process. On a host with `/nix/store` that is the host store. When the host has
 none, cram binds its private store at `/nix/store` with writable state at
-`/nix/var/nix`, so devenv can evaluate and build into it. That private-store
-mode sets `NIX_REMOTE=local` and turns the sandbox off: builds run
-unsandboxed, and the store holds every environment a profile builds.
+`/nix/var/nix`, so devenv can evaluate and build into it. In that mode cram's
+runtime sets `NIX_REMOTE=local` and `sandbox = false` (`slopkit/cram`,
+`crates/runtime/src/main.rs`); pot sets neither. Builds run unsandboxed, and
+every profile builds into the same store.
 
 ## Progress and output
 
