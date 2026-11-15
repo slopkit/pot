@@ -40,6 +40,10 @@ pot up <profile>
 `pot up` clones any missing `repos/<name>` checkouts from `pot.toml`, creates
 the thread worktrees, and hands the terminal to devenv.
 
+A three-repo demo lives at
+[demos/stack](https://gitlab.techtailors.net/slopkit/demos/stack): a Rust API,
+an Astro web app, and a React package. Clone it and run `pot up demo`.
+
 ## Setup
 
 This is the path that works on a fresh Linux host without systemd. It is also
