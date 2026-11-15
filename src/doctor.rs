@@ -37,14 +37,6 @@ impl Check {
         }
     }
 
-    fn warn(name: impl Into<String>, detail: impl Into<String>) -> Check {
-        Check {
-            name: name.into(),
-            status: Status::Warn,
-            detail: detail.into(),
-        }
-    }
-
     fn fail(name: impl Into<String>, detail: impl Into<String>) -> Check {
         Check {
             name: name.into(),
@@ -79,18 +71,8 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
         "install git (needed to create canonical clones) or set POT_GIT",
         runner,
     ));
-    checks.push(probe(
-        "wt",
-        &exec::wt_bin(),
-        "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT",
-        runner,
-    ));
-    let mut devenv = probe(
-        "devenv",
-        &exec::devenv_bin(),
-        "install devenv 2.4 or newer (e.g. `nix profile add nixpkgs#devenv`) or set POT_DEVENV",
-        runner,
-    );
+    checks.push(probe("wt", &exec::wt_bin(), &exec::wt_hint(), runner));
+    let mut devenv = probe("devenv", &exec::devenv_bin(), &exec::devenv_hint(), runner);
     if devenv.status == Status::Ok {
         if let Some((major, minor)) = version(&devenv.detail) {
             if (major, minor) < (2, 4) {
@@ -103,24 +85,6 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
         }
     }
     checks.push(devenv);
-
-    // Nix is usually how devenv is installed, but a standalone devenv can work
-    // without it on the PATH. Report, do not fail.
-    let nix = probe(
-        "nix",
-        "nix",
-        "install Nix with flakes if devenv needs it; see the README setup section",
-        runner,
-    );
-    let nix_ok = nix.status == Status::Ok;
-    checks.push(if nix_ok {
-        nix
-    } else {
-        Check::warn("nix", nix.detail)
-    });
-    if nix_ok {
-        checks.push(probe_flakes(runner));
-    }
 
     for (name, profile) in &m.profiles {
         let unknown: Vec<&str> = profile
@@ -279,46 +243,6 @@ fn probe(label: &str, program: &str, hint: &str, runner: &dyn Runner) -> Check {
             )
         }
         Err(err) => Check::fail(label, format!("`{}` could not run: {err:#}", cmd.display())),
-    }
-}
-
-/// devenv needs `nix-command` and `flakes`; say so before the first evaluation.
-fn probe_flakes(runner: &dyn Runner) -> Check {
-    let cmd = Cmd::new(vec![
-        "nix".to_string(),
-        "config".to_string(),
-        "show".to_string(),
-        "experimental-features".to_string(),
-    ]);
-    match runner.run(&cmd) {
-        Ok(output) if output.success() => {
-            let features = output.stdout.trim();
-            let has_flakes = features.contains("flakes") && features.contains("nix-command");
-            if has_flakes {
-                Check::ok("nix flakes", format!("enabled ({features})"))
-            } else {
-                Check::fail(
-                    "nix flakes",
-                    format!(
-                        "experimental-features = '{features}' (needs nix-command and flakes); \
-                         add them to ~/.config/nix/nix.conf"
-                    ),
-                )
-            }
-        }
-        Ok(output) => Check::warn(
-            "nix flakes",
-            format!(
-                "could not read `{}` (exit {}); ensure ~/.config/nix/nix.conf has \
-                 `experimental-features = nix-command flakes`",
-                cmd.display(),
-                output.status
-            ),
-        ),
-        Err(err) => Check::warn(
-            "nix flakes",
-            format!("could not read `{}`: {err:#}", cmd.display()),
-        ),
     }
 }
 

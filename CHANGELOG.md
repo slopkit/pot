@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-15
+
+The released artifact is now self-contained apart from `git` and Nix.
+
+### Added
+
+- The cram artifact (`.#cram`, packed by `cram.toml`) bundles devenv 2.4 or newer and worktrunk (`wt`) next to `pot`. Installing the one binary no longer needs a separate `nix profile add`.
+- The artifact runs without a host Nix. devenv 2.4 embeds `libnix` and opens the store in process; on a host with no `/nix/store`, cram binds its private store as a writable `/nix/store` and sets `NIX_REMOTE=local` with the sandbox off. `git` is the only remaining host tool.
+- `pot doctor` and the missing-tool errors name the artifact when `pot` runs from one (`CRAM_SELF`), instead of suggesting a Nix profile install.
+
+### Changed
+
+- The Rust minimum is 1.99; `rust-toolchain.toml` pins 1.99.1.
+- `pot doctor` no longer checks for the `nix` executable or flake support: devenv 2.4 embeds Nix and opens the store in process.
+- A `pot` built with `nix build .#pot` still uses the `devenv` and `wt` on `PATH`; only the cram artifact carries them.
+
 ## [0.2.0] - 2026-11-15
 
 `pot` is now licensed under EUPL-1.2.
@@ -56,4 +72,5 @@ All notable changes to this project are documented here. The format follows [Kee
 - `pot status` no longer loses the thread name in JSON output.
 - Manifest parse errors exit 2 with the file name.
 
+[0.3.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.2.0...pot-v0.3.0
 [0.2.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.1.0...pot-v0.2.0

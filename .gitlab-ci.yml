@@ -38,3 +38,7 @@ build:
     - ./result/bin/pot --version
     - nix build .#static
     - ./result/bin/pot --version
+    - nix build .#cram
+    - ./result/bin/pot --version
+    - ./result/bin/devenv --version
+    - ./result/bin/wt --version
