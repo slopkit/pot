@@ -107,3 +107,7 @@ The invariants, exact subprocess calls, and non-goals are in [docs/design.md](do
 ## License
 
 EUPL-1.2. See [LICENSE](LICENSE).
+
+---
+
+Made by [wito](https://wito.dev/) with 🤖 [X](https://0rwx.com/)
