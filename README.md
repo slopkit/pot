@@ -110,4 +110,4 @@ EUPL-1.2. See [LICENSE](LICENSE).
 
 ---
 
-Made by [wito](https://wito.dev/) with 🤖 [X](https://0rwx.com/)
+Made by [wito](https://wito.dev/) with 🤖 <a href="https://0rwx.com/"><img src="assets/ai-x.svg" alt="AI:X" width="32" height="32"></a>
