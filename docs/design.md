@@ -115,7 +115,9 @@ pot ls
   and `ci` do the same automatically before they need the checkouts.
 - `doctor` is read-only: it checks `pot.toml`, `git`, `wt`, `devenv` 2.4 or
   newer, profile directories, and canonical clones, then names the fixing
-  command for each failure. `--json` emits the same report.
+  command for each failure. `--json` emits the same report. When `pot` runs
+  from a cram artifact (`CRAM_SELF` set) and a bundled tool is missing, the
+  hint names the artifact to reinstall instead of a `nix profile add`.
 - `ci` runs `devenv test` in the profile directory with **no** overrides:
   verification mode against canonical refs.
 - `ls` lists profiles and threads.
@@ -186,7 +188,10 @@ orchestrator without the bundled tools.
 pot never invokes `nix`: devenv 2.4 links `libnix` and opens the store in
 process. On a host with `/nix/store` that is the host store. When the host has
 none, cram binds its private store at `/nix/store` with writable state at
-`/nix/var/nix`, so devenv can evaluate and build into it.
+`/nix/var/nix`, so devenv can evaluate and build into it. In that mode cram's
+runtime sets `NIX_REMOTE=local` and `sandbox = false` (`slopkit/cram`,
+`crates/runtime/src/main.rs`); pot sets neither. Builds run unsandboxed, and
+every profile builds into the same store.
 
 ## Progress and output
 
