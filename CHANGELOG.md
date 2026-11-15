@@ -14,6 +14,7 @@ The released artifact is now self-contained apart from `git` and Nix.
 
 ### Changed
 
+- The Rust minimum is 1.99.1, tracked by `rust-toolchain.toml`.
 - `pot doctor` no longer checks for the `nix` executable or flake support: devenv 2.4 embeds Nix and opens the store in process.
 - A `pot` built with `nix build .#pot` still uses the `devenv` and `wt` on `PATH`; only the cram artifact carries them.
 

@@ -2,7 +2,7 @@
 name = "pot"
 version = "0.3.0"
 edition = "2021"
-rust-version = "1.79"
+rust-version = "1.99.1"
 description = "Per-thread workspaces and devenv composition for multi-repo stacks"
 license = "EUPL-1.2"
 repository = "https://gitlab.techtailors.net/slopkit/pot"

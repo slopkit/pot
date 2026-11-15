@@ -28,8 +28,6 @@ pot 0.3.0
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
 
-`Cargo.toml` declares Rust 1.79 as the minimum version. `rust-toolchain.toml` pins 1.99.0 for development.
-
 ## Write a manifest
 
 Create `pot.toml` at the stack root:
