@@ -28,6 +28,8 @@ pot 0.3.0
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
 
+A source build needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides that toolchain and the tools the tests call. From the dev shell, `cargo test --locked` runs the suite and `bash tests/e2e.sh` runs the end-to-end script against real `wt` and `devenv`.
+
 ## Write a manifest
 
 Create `pot.toml` at the stack root:
