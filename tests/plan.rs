@@ -25,6 +25,7 @@ fn sample_plan() -> pot::plan::ThreadPlan {
         thread: "t1".to_string(),
         branch: "stack/t1".to_string(),
         devenv_dir: PathBuf::from("/r/envs/chat"),
+        project_dir: PathBuf::from("/r/.pot/threads/t1"),
         worktrees: vec![
             Worktree {
                 repo: "rig".to_string(),
@@ -39,8 +40,7 @@ fn sample_plan() -> pot::plan::ThreadPlan {
 
 #[test]
 fn switch_argv_creates_the_branch_with_base() {
-    let root = Path::new("/r");
-    let argv = pot::argv::switch_argv("wt", root, &ui_worktree(), "stack/t1", "main", true);
+    let argv = pot::argv::switch_argv("wt", &ui_worktree(), "stack/t1", "main", true);
 
     assert_eq!(
         argv,
@@ -49,7 +49,7 @@ fn switch_argv_creates_the_branch_with_base() {
             "-C",
             "/r/repos/ui",
             "--config-set",
-            "worktree-path = \"/r/threads/t1/{{ repo }}\"",
+            "worktree-path = \"/r/threads/t1/ui\"",
             "switch",
             "--create",
             "stack/t1",
@@ -65,8 +65,7 @@ fn switch_argv_creates_the_branch_with_base() {
 
 #[test]
 fn switch_argv_resumes_an_existing_branch_without_create() {
-    let root = Path::new("/r");
-    let argv = pot::argv::switch_argv("wt", root, &ui_worktree(), "stack/t1", "main", false);
+    let argv = pot::argv::switch_argv("wt", &ui_worktree(), "stack/t1", "main", false);
 
     assert_eq!(
         argv,
@@ -75,7 +74,7 @@ fn switch_argv_resumes_an_existing_branch_without_create() {
             "-C",
             "/r/repos/ui",
             "--config-set",
-            "worktree-path = \"/r/threads/t1/{{ repo }}\"",
+            "worktree-path = \"/r/threads/t1/ui\"",
             "switch",
             "stack/t1",
             "--no-cd",
@@ -100,6 +99,8 @@ fn remove_argv_forces_branch_and_worktree_removal() {
             "stack/t1",
             "--force",
             "--force-delete",
+            "--foreground",
+            "--no-hooks",
             "--yes",
         ]
     );
@@ -137,6 +138,8 @@ fn up_argv_overrides_every_repo_then_runs_up() {
         argv,
         vec![
             "devenv",
+            "--from",
+            "path:/r/envs/chat",
             "-o",
             "rig",
             "path:/r/threads/t1/rig",
@@ -149,9 +152,9 @@ fn up_argv_overrides_every_repo_then_runs_up() {
 }
 
 #[test]
-fn down_and_test_argv_are_the_bare_devenv_commands() {
-    let down = pot::argv::down_argv("devenv");
-    assert_eq!(down, vec!["devenv", "down"]);
+fn down_sources_the_profile_and_test_is_bare() {
+    let down = pot::argv::down_argv("devenv", Path::new("/r/envs/chat"));
+    assert_eq!(down, vec!["devenv", "--from", "path:/r/envs/chat", "down"]);
 
     let test = pot::argv::test_argv("devenv");
     assert_eq!(test, vec!["devenv", "test"]);
@@ -165,6 +168,7 @@ fn defaults_thread_to_profile_branch_and_worktree_paths() {
     assert_eq!(plan.thread, "chat");
     assert_eq!(plan.branch, "stack/chat");
     assert_eq!(plan.devenv_dir, m.root.join("envs/chat"));
+    assert_eq!(plan.project_dir, m.root.join(".pot/threads/chat"));
 
     let names: Vec<&str> = plan.worktrees.iter().map(|w| w.repo.as_str()).collect();
     assert_eq!(names, vec!["rig", "ui"]);
@@ -184,6 +188,7 @@ fn explicit_thread_changes_branch_and_worktree_paths() {
     assert_eq!(plan.thread, "t1");
     assert_eq!(plan.branch, "stack/t1");
     assert_eq!(plan.devenv_dir, m.root.join("envs/chat"));
+    assert_eq!(plan.project_dir, m.root.join(".pot/threads/t1"));
 
     let paths: Vec<&Path> = plan.worktrees.iter().map(|w| w.path.as_path()).collect();
     assert_eq!(

@@ -1,25 +1,28 @@
 //! A thread's state, derived from the directories on disk and
 //! `wt list --format=json`.
 //!
-//! There is no state file: a thread is the directories under `threads/`, and
-//! each repo's branch, dirtiness and divergence come from worktrunk. `status`
-//! prints these rows; `clean` decides from them.
+//! There is no worktree state file: a thread is the directories under
+//! `threads/`, and each repo's branch, dirtiness and divergence come from
+//! worktrunk. The profile marker under `.pot` is only there to find the
+//! profile for a running per-thread devenv project. `status` prints these
+//! rows; `clean` decides from them.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::argv;
 use crate::clone;
-use crate::config::{ConfigError, Manifest};
+use crate::config::{is_plain_name, ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
 use crate::progress::Progress;
 
 /// One repo's state inside a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Row {
+    pub thread: String,
     pub repo: String,
     pub branch: String,
     pub path: String,
@@ -30,14 +33,27 @@ pub struct Row {
     pub dirty: bool,
 }
 
-/// True when `name` names one directory under `threads/`, not a path: only
-/// `[A-Za-z0-9._-]`, and no leading dot.
-pub fn is_plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+/// The thread the working directory belongs to, if any.
+///
+/// A directory under `<root>/threads/<thread>/...` or
+/// `<root>/.pot/threads/<thread>/...` selects that thread. This lets
+/// `pot status` and `pot down` act on the thread the user is standing in
+/// without an argument.
+pub fn current(m: &Manifest) -> Option<String> {
+    let cwd = fs::canonicalize(std::env::current_dir().ok()?).ok()?;
+    for base in [m.root.join("threads"), m.root.join(".pot/threads")] {
+        let Ok(rest) = cwd.strip_prefix(base) else {
+            continue;
+        };
+        let Some(Component::Normal(name)) = rest.components().next() else {
+            continue;
+        };
+        let name = name.to_string_lossy().into_owned();
+        if is_plain_name(&name) {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// The requested thread, or every directory under `threads/`, sorted.
@@ -136,6 +152,7 @@ pub fn rows(
         let branch = item.branch.clone().unwrap_or_else(|| "-".to_string());
         let (ahead, behind) = (item.ahead(), item.behind());
         rows.push(Row {
+            thread: thread.to_string(),
             repo: repo.clone(),
             branch,
             path: path.display().to_string(),

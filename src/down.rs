@@ -7,8 +7,9 @@ use crate::config::Manifest;
 use crate::exec::{self, Cmd, Runner};
 use crate::plan;
 use crate::progress::Progress;
+use crate::thread;
 
-/// Run `devenv down` in the profile directory.
+/// Run `devenv down` in the thread's project directory.
 pub fn down(
     m: &Manifest,
     profile: &str,
@@ -16,14 +17,27 @@ pub fn down(
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
-    let plan = plan::thread_plan(m, profile, thread, None, None)?;
+    // Running `pot down` from inside a worktree stops that thread. Otherwise
+    // the profile name is the default thread, matching `pot up`.
+    let current = thread::current(m);
+    let plan = plan::thread_plan(m, profile, thread.or(current.as_deref()), None, None)?;
     let devenv = exec::devenv_bin();
-    let cmd = Cmd::new(argv::down_argv(&devenv)).with_cwd(plan.devenv_dir.clone());
+    let cmd =
+        Cmd::new(argv::down_argv(&devenv, &plan.devenv_dir)).with_cwd(plan.project_dir.clone());
 
     exec::require_devenv()?;
+    if !plan.project_dir.is_dir() {
+        anyhow::bail!(
+            "thread '{}' has no devenv project at {}; start it with `pot up {profile} --thread {}`",
+            plan.thread,
+            plan.project_dir.display(),
+            plan.thread
+        );
+    }
     progress.info(format!(
-        "stopping the stack in {} (worktrees stay)",
-        plan.devenv_dir.display()
+        "stopping thread {} in {} (worktrees stay)",
+        plan.thread,
+        plan.project_dir.display()
     ));
     let output = progress.run(runner, &cmd, "devenv down")?;
     if !output.success() {

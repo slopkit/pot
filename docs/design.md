@@ -1,0 +1,234 @@
+# pot design
+
+`pot` holds a stack of repositories and cooks it into a running dev
+environment. It owns three things: the stack manifest, the per-task
+workspace ("thread"), and the command that composes them. It owns nothing
+else.
+
+## Why it exists
+
+A stack is several repositories that only work together. Today that means
+sibling checkouts, hand-written symlinks, unpinned CI components, and per-repo
+branch juggling. `pot` replaces that with two declarative things: a manifest
+and a thread.
+
+| Layer | Owner |
+|---|---|
+| repo set, refs, ports, locks, processes | devenv (`inputs`, `imports`, `-o`, `devenv.lock`) |
+| worktrees, per-repo status, caches, cleanup | worktrunk (`wt switch`, `wt list`, `wt remove`) |
+| manifest, thread layout, override assembly | **pot** |
+
+pot writes no git plumbing and evaluates no Nix. It is a small, testable
+orchestrator with two subprocess boundaries.
+
+## Invariants
+
+1. **One thread, one branch name, every repo.** A thread is identified by a
+   branch (`stack/<thread>` by default). git forbids the same branch in two
+   worktrees of one repo, so the branch *is* the thread id.
+2. **Threads live in one directory.** `threads/<thread>/<repo>` holds every
+   worktree of that thread. `repos/<name>` holds the canonical clone.
+3. **Each thread has its own devenv project.** `.pot/threads/<thread>` is the
+   working directory for that thread's devenv commands. It holds `.devenv`,
+   `devenv.lock`, the process manager state, and a `profile` marker. Two
+   threads of one profile can run at the same time without sharing ports or
+   processes.
+4. **No worktree state file.** A thread's worktree state is derived: the
+   directories that exist, plus `wt list --format=json` per repo. The profile
+   marker under `.pot` records which profile started the thread; it does not
+   describe worktree state.
+5. **devenv is executed, never reimplemented.** Composing the stack is
+   `devenv --from path:<profile> -o <repo> path:<worktree> … up` from
+   `.pot/threads/<thread>`.
+6. **Canonical inputs, per-thread overrides.** The profile's `devenv.yaml`
+   declares canonical inputs; the thread supplies `-o` overrides. The same
+   profile therefore serves the working loop and CI verification.
+7. **Hermetic subprocesses.** `WORKTRUNK_CONFIG_PATH` always points inside the
+   root, so a user's `~/.config/worktrunk/config.toml` cannot change pot's
+   behaviour.
+8. **A missing canonical clone is a precondition pot can fix.** `up`, `ci`,
+   and `clone` create `repos/<name>` with a plain `git clone <url> <path>`
+   when the checkout is absent. pot still writes no git plumbing. Worktrunk
+   creates and deletes thread branches; pot does not run `git branch`.
+
+## Manifest
+
+`pot.toml` at the stack root.
+
+```toml
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+clone = "repos/api"          # local clone, relative to the root
+ref = "main"                 # base for new thread branches
+
+[repos.web]
+url = "git@example.com:web.git"
+clone = "repos/web"
+
+[profiles.chat]
+repos = ["api", "web"]
+devenv_dir = "profiles/chat"  # directory holding devenv.nix + devenv.yaml
+```
+
+- `clone` defaults to `repos/<name>`.
+- `ref` defaults to `[stack].default_branch`.
+- A profile's `devenv_dir` defaults to `profiles/<profile>`.
+- Repo and profile names use letters, digits, `.`, `_`, and `-`, and do not
+  start with a dot.
+- `clone` and `devenv_dir` are relative to the root and may not contain `..`.
+- A profile must list at least one repo and may not list one twice.
+- Unknown keys are errors. A typo such as `branch =` instead of `ref =` fails
+  instead of being ignored.
+- Unknown repo names in a profile are a hard error listing the known ones.
+
+## CLI
+
+```
+pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]
+pot down <profile> [--thread <t>]
+pot status [<thread>] [--json]
+pot clean <thread> [--dry-run] [--force]
+pot clone <profile> [--dry-run]
+pot doctor [--json]
+pot ci <profile>
+pot ls
+```
+
+- `up` materializes the thread (worktree per repo), creates its project
+  directory, then execs devenv there. `--dry-run` prints the plan (worktree
+  paths, branch, and the `-o` arguments) without touching anything except a
+  read-only `wt list`.
+- `down` runs `devenv --from path:<profile> down` in the thread's project
+  directory; worktrees stay. The default thread is the profile name.
+- `status` prints one row per repo: thread, repo, branch, dirty, ahead, path.
+  `--json` emits the same data as an array. With no argument, it reports the
+  thread containing the current directory, or every thread when run from the
+  stack root.
+- `clean` removes a thread's worktrees and branches, then `threads/<thread>`
+  and `.pot/threads/<thread>`. It refuses dirty worktrees, commits not on the
+  default branch, a running stack, and directories with no worktrunk row
+  unless `--force`.
+- `clone` creates missing canonical checkouts from the manifest URLs. `up`
+  and `ci` do the same automatically before they need the checkouts.
+- `doctor` is read-only: it checks `pot.toml`, `git`, `wt`, `devenv` 2.4 or
+  newer, `nix` (including flakes), profile directories, and canonical clones,
+  then names the fixing command for each failure. `--json` emits the same
+  report.
+- `ci` runs `devenv test` in the profile directory with **no** overrides:
+  verification mode against canonical refs.
+- `ls` lists profiles and threads.
+
+Thread default: `<profile>`. Branch default: `stack/<thread>`.
+
+## Subprocess contracts
+
+Git, once per repo whose `clone` path is missing:
+
+```
+git clone <url> <clone>
+```
+
+Worktrunk, one call per repo, from `clone`:
+
+```
+wt -C <clone> --config-set 'worktree-path = "<root>/threads/<thread>/<repo>"' \
+   switch --create <branch> --base <ref> --no-cd --no-hooks --yes --format=json
+```
+
+The worktree path is literal. Worktrunk's `{{ repo }}` template uses the
+clone directory name, which need not match the manifest repo name.
+
+Resuming a thread whose branch exists uses `switch <branch>` (no `--create`);
+pot decides by checking `wt list --format=json --branches` for the branch
+name. Never parse human output. pot reads the `path` from the switch JSON and
+fails when it is not the planned worktree path.
+
+```
+wt -C <clone> list --format=json [--branches]
+wt -C <clone> remove <branch-or-worktree-path> --force --force-delete \
+   --foreground --no-hooks --yes
+```
+
+`--foreground` makes worktrunk finish before pot deletes the thread directory.
+`--no-hooks` keeps user hooks out of a pot cleanup.
+
+devenv, from `.pot/threads/<thread>`, with one `-o <repo> path:<worktree>` per
+profile repo, in profile order:
+
+```
+devenv --from path:<profile> -o <repo> path:<worktree> … up
+devenv --from path:<profile> down
+```
+
+Verification mode, from `devenv_dir`:
+
+```
+devenv test
+```
+
+The profile's relative `path:` inputs resolve against the thread project
+directory. pot overrides every repo input, so the canonical relative values
+are still used by `ci` and `doctor`. Any other relative input in a profile
+must be absolute or live under the thread project.
+
+Executable overrides for tests: `POT_WT` (default `wt`), `POT_DEVENV`
+(default `devenv`), `POT_GIT` (default `git`), `POT_ROOT` (default: walk up
+from cwd for `pot.toml`).
+
+## Progress and output
+
+The first `pot up` on a host is slow: devenv evaluates the profile and builds
+the shell. pot reports what it is doing while that happens, and keeps the
+machine-readable output clean.
+
+- Progress and warnings go to stderr. stdout carries results: the `pot status`
+  table, `--json` documents, `--dry-run` command lists, the `pot doctor`
+  report, the `repo -> path` line `pot up` prints when a worktree is ready,
+  and whatever `pot down` forwards from the devenv child.
+- A terminal gets a phase line (`▸ [2/4] repo api`), then a spinner for the
+  running action with its label and elapsed time. A pipe gets one plain line
+  per action plus the command about to run, an `ok in 0.4s` line when the
+  action finishes, and a `still running (15s)` heartbeat every 15 seconds
+  while a long child runs, so an agent or CI log reads as text.
+- `--quiet` and `POT_QUIET=1` suppress progress; warnings and errors still
+  print. `POT_NO_TUI=1` forces the plain log on a terminal, and `NO_COLOR=1`
+  drops colour without changing layout.
+- When stdout is not a terminal and `DEVENV_TUI` is unset, the foreground
+  devenv child gets `DEVENV_TUI=false`. An explicit `DEVENV_TUI` value is left
+  alone.
+
+## Error handling
+
+- Missing `pot.toml`, malformed TOML, invalid manifest values, unknown
+  profile, unknown repo: exit 2 with a message naming the file and the known
+  alternatives.
+- Subprocess failure: exit 1, message includes the command and the child's
+  stderr tail. `wt switch` output is parsed even on nonzero exit, as
+  documented (a worktree may exist even when the later step failed).
+- Never leave a half-built thread silent: on failure, report which repos
+  were materialized.
+- `up` refuses a missing profile directory or `devenv.nix` before writing any
+  worktree.
+- `clean` refuses a running stack and unmerged commits before removing
+  anything.
+
+## Testing seams
+
+1. **Manifest** — pure functions; unit tests, no subprocesses.
+2. **Argument assembly** — pure: given manifest + profile + thread, return
+   the exact argv vectors. Unit tests assert the strings.
+3. **Subprocess execution** — integration tests with fake `wt`/`devenv`
+   scripts on `POT_WT`/`POT_DEVENV` that record argv and emit fixture JSON.
+4. **Real end to end** — `tests/e2e.sh`: two throwaway repos, real `wt` and
+   real `devenv`, run `pot up` in the background, curl both processes, run
+   `pot status`, `pot down`, and `pot clean`. Not part of `cargo test`.
+
+## Non-goals
+
+- No Nix evaluation, no flake parsing.
+- No forge operations (MRs, pipelines) in v1.
+- No multi-machine state, no daemon.
+- No `wt merge`, ever: integration is per-repo MRs.

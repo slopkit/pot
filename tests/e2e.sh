@@ -98,8 +98,9 @@ cleanup() {
     kill "$UP_PID" 2>/dev/null || true
     wait "$UP_PID" 2>/dev/null || true
   fi
-  if [ "$STOPPED" -eq 0 ] && [ -d "$E2E_DIR/profiles/chat" ]; then
-    (cd "$E2E_DIR/profiles/chat" && devenv down >/dev/null 2>&1) || true
+  if [ "$STOPPED" -eq 0 ] && [ -d "$E2E_DIR/.pot/threads/e2e" ]; then
+    (cd "$E2E_DIR/.pot/threads/e2e" &&
+      devenv --from "path:$E2E_DIR/profiles/chat" down >/dev/null 2>&1) || true
   fi
 
   if [ "$status" -eq 0 ]; then
@@ -113,7 +114,8 @@ cleanup() {
 trap cleanup EXIT
 
 process_port() {
-  (cd "$E2E_DIR/profiles/chat" && devenv processes list 2>/dev/null) |
+  (cd "$E2E_DIR/.pot/threads/e2e" &&
+    devenv --from "path:$E2E_DIR/profiles/chat" processes list 2>/dev/null) |
     awk -v name="$1" '
       $1 == name {
         for (i = 1; i <= NF; i++) {
@@ -183,8 +185,9 @@ ok "built target/debug/pot"
 # --- throwaway root --------------------------------------------------------
 
 # Stop anything a previous interrupted run left behind before deleting it.
-if [ -d "$E2E_DIR/profiles/chat" ]; then
-  (cd "$E2E_DIR/profiles/chat" && devenv down >/dev/null 2>&1) || true
+if [ -d "$E2E_DIR/.pot/threads/e2e" ]; then
+  (cd "$E2E_DIR/.pot/threads/e2e" &&
+    devenv --from "path:$E2E_DIR/profiles/chat" down >/dev/null 2>&1) || true
 fi
 rm -rf "$E2E_DIR"
 mkdir -p "$E2E_DIR/src" "$E2E_DIR/profiles/chat"
@@ -300,8 +303,8 @@ run "pot status e2e lists both repos" \
   env POT_ROOT="$E2E_DIR" "$POT_BIN" status e2e
 status_out="$LAST_OUT"
 
-row_a="$(printf '%s\n' "$status_out" | awk '$1 == "a"')"
-row_b="$(printf '%s\n' "$status_out" | awk '$1 == "b"')"
+row_a="$(printf '%s\n' "$status_out" | awk '$2 == "a"')"
+row_b="$(printf '%s\n' "$status_out" | awk '$2 == "b"')"
 [ -n "$row_a" ] || die "pot status e2e has no row for a: $status_out"
 [ -n "$row_b" ] || die "pot status e2e has no row for b: $status_out"
 assert_contains "status row a is on stack/e2e" "$row_a" "stack/e2e"
@@ -312,7 +315,8 @@ assert_contains "status row b points at the thread worktree" "$row_b" \
   "$E2E_DIR/threads/e2e/b"
 
 run "devenv process log contains the thread marker" \
-  bash -c 'cd "$1/profiles/chat" && devenv processes logs aweb -n 200 2>&1 | grep -F "$2"' \
+  bash -c 'cd "$1/.pot/threads/e2e" &&
+    devenv --from "path:$1/profiles/chat" processes logs aweb -n 200 2>&1 | grep -F "$2"' \
   _ "$E2E_DIR" "$marker"
 assert_contains "process log marker came from the thread worktree" "$LAST_OUT" "$marker"
 

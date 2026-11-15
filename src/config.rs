@@ -1,8 +1,8 @@
 //! Manifest parsing and profile resolution.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -50,24 +50,55 @@ impl Manifest {
         let path = root.join("pot.toml");
         let text =
             fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
-        let raw: RawManifest =
-            toml::from_str(&text).with_context(|| format!("cannot parse {}", path.display()))?;
+        let raw: RawManifest = toml::from_str(&text).map_err(|err| ConfigError::Parse {
+            path: path.clone(),
+            detail: err.to_string(),
+        })?;
 
+        if raw.stack.default_branch.trim().is_empty() {
+            return Err(invalid(
+                &path,
+                "[stack].default_branch must not be empty".to_string(),
+            ));
+        }
         let stack = Stack {
             default_branch: raw.stack.default_branch,
         };
 
         let mut repos = BTreeMap::new();
         for (name, raw_repo) in raw.repos {
-            let clone = raw_repo.clone.unwrap_or_else(|| format!("repos/{name}"));
+            if !is_plain_name(&name) {
+                return Err(invalid(
+                    &path,
+                    format!(
+                        "repo name '{name}' must contain only letters, digits, '.', '_' and '-', \
+                         and must not start with '.'"
+                    ),
+                ));
+            }
+            if raw_repo.url.trim().is_empty() {
+                return Err(invalid(&path, format!("repo '{name}' has an empty url")));
+            }
+            let clone_text = raw_repo.clone.unwrap_or_else(|| format!("repos/{name}"));
+            if !is_relative_path(&clone_text) {
+                return Err(invalid(
+                    &path,
+                    format!(
+                        "repo '{name}' clone must be a relative path without '..': '{clone_text}'"
+                    ),
+                ));
+            }
             let base_ref = raw_repo
                 .base_ref
                 .unwrap_or_else(|| stack.default_branch.clone());
+            if base_ref.trim().is_empty() {
+                return Err(invalid(&path, format!("repo '{name}' has an empty ref")));
+            }
             repos.insert(
                 name,
                 Repo {
                     url: raw_repo.url,
-                    clone: root.join(clone),
+                    clone: root.join(clone_text),
                     base_ref,
                 },
             );
@@ -75,14 +106,44 @@ impl Manifest {
 
         let mut profiles = BTreeMap::new();
         for (name, raw_profile) in raw.profiles {
-            let devenv_dir = raw_profile
+            if !is_plain_name(&name) {
+                return Err(invalid(
+                    &path,
+                    format!(
+                        "profile name '{name}' must contain only letters, digits, '.', '_' and '-', \
+                         and must not start with '.'"
+                    ),
+                ));
+            }
+            if raw_profile.repos.is_empty() {
+                return Err(invalid(&path, format!("profile '{name}' lists no repos")));
+            }
+            let mut seen = BTreeSet::new();
+            for repo in &raw_profile.repos {
+                if !seen.insert(repo.clone()) {
+                    return Err(invalid(
+                        &path,
+                        format!("profile '{name}' lists repo '{repo}' twice"),
+                    ));
+                }
+            }
+            let devenv_text = raw_profile
                 .devenv_dir
                 .unwrap_or_else(|| format!("profiles/{name}"));
+            if !is_relative_path(&devenv_text) {
+                return Err(invalid(
+                    &path,
+                    format!(
+                        "profile '{name}' devenv_dir must be a relative path without '..': \
+                         '{devenv_text}'"
+                    ),
+                ));
+            }
             profiles.insert(
                 name,
                 Profile {
                     repos: raw_profile.repos,
-                    devenv_dir: root.join(devenv_dir),
+                    devenv_dir: root.join(devenv_text),
                 },
             );
         }
@@ -152,6 +213,37 @@ impl Manifest {
     }
 }
 
+/// True when `name` is one path component pot will accept as a repo, profile,
+/// or thread name: only `[A-Za-z0-9._-]`, and no leading dot.
+pub fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// True when `text` is a relative path that stays below the manifest root.
+/// `.` components are allowed; `..` and absolute paths are not.
+fn is_relative_path(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let path = Path::new(text);
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::CurDir | Component::Normal(_)))
+}
+
+fn invalid(path: &Path, detail: String) -> anyhow::Error {
+    ConfigError::InvalidConfig {
+        detail,
+        manifest: path.to_path_buf(),
+    }
+    .into()
+}
+
 /// A profile resolved against the manifest: every path is absolute.
 #[derive(Debug, Clone)]
 pub struct Resolved {
@@ -174,6 +266,18 @@ pub struct ResolvedRepo {
 pub enum ConfigError {
     MissingManifest {
         path: PathBuf,
+    },
+    Parse {
+        path: PathBuf,
+        detail: String,
+    },
+    InvalidConfig {
+        detail: String,
+        manifest: PathBuf,
+    },
+    ProfileIncomplete {
+        dir: PathBuf,
+        detail: String,
     },
     UnknownProfile {
         name: String,
@@ -199,6 +303,15 @@ impl std::fmt::Display for ConfigError {
         match self {
             ConfigError::MissingManifest { path } => {
                 write!(f, "no pot.toml at {}", path.display())
+            }
+            ConfigError::Parse { path, detail } => {
+                write!(f, "cannot parse {}: {detail}", path.display())
+            }
+            ConfigError::InvalidConfig { detail, manifest } => {
+                write!(f, "{detail}; manifest: {}", manifest.display())
+            }
+            ConfigError::ProfileIncomplete { dir, detail } => {
+                write!(f, "profile {}: {detail}", dir.display())
             }
             ConfigError::UnknownProfile {
                 name,
@@ -234,6 +347,12 @@ impl ConfigError {
             ConfigError::MissingManifest { .. } => {
                 Some("run from the stack root (the directory with pot.toml), or set POT_ROOT to it")
             }
+            ConfigError::Parse { .. } | ConfigError::InvalidConfig { .. } => {
+                Some("fix the named value in pot.toml; `pot doctor` reports the rest")
+            }
+            ConfigError::ProfileIncomplete { .. } => Some(
+                "create the profile directory with devenv.nix and devenv.yaml; run `pot doctor`",
+            ),
             ConfigError::UnknownProfile { .. } => Some("run `pot ls` to list profiles"),
             ConfigError::UnknownRepo { .. } => {
                 Some("declare the repo under [repos.<name>] in pot.toml")
@@ -255,6 +374,7 @@ pub fn is_usage_error(err: &anyhow::Error) -> bool {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawManifest {
     stack: RawStack,
     #[serde(default)]
@@ -264,11 +384,13 @@ struct RawManifest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawStack {
     default_branch: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawRepo {
     url: String,
     clone: Option<String>,
@@ -277,6 +399,7 @@ struct RawRepo {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawProfile {
     repos: Vec<String>,
     devenv_dir: Option<String>,

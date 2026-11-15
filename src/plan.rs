@@ -6,15 +6,19 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::config::{ConfigError, Manifest};
-use crate::thread::is_plain_name;
+use crate::config::{is_plain_name, ConfigError, Manifest};
 
 /// A thread materialized on disk: one worktree per repo of the profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadPlan {
     pub thread: String,
     pub branch: String,
+    /// The profile directory that holds `devenv.nix` and `devenv.yaml`.
     pub devenv_dir: PathBuf,
+    /// The per-thread devenv project. It holds the process manager state,
+    /// `.devenv`, and a `profile` marker, so two threads of one profile do not
+    /// share ports or processes.
+    pub project_dir: PathBuf,
     pub worktrees: Vec<Worktree>,
 }
 
@@ -60,10 +64,12 @@ pub fn thread_plan(
         })
         .collect();
 
+    let project_dir = m.root.join(".pot/threads").join(&thread);
     Ok(ThreadPlan {
         thread,
         branch,
         devenv_dir: resolved.devenv_dir,
+        project_dir,
         worktrees,
     })
 }

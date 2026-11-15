@@ -85,12 +85,24 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
         "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT",
         runner,
     ));
-    checks.push(probe(
+    let mut devenv = probe(
         "devenv",
         &exec::devenv_bin(),
-        "install devenv (e.g. `nix profile add nixpkgs#devenv`) or set POT_DEVENV",
+        "install devenv 2.4 or newer (e.g. `nix profile add nixpkgs#devenv`) or set POT_DEVENV",
         runner,
-    ));
+    );
+    if devenv.status == Status::Ok {
+        if let Some((major, minor)) = version(&devenv.detail) {
+            if (major, minor) < (2, 4) {
+                devenv.status = Status::Fail;
+                devenv.detail = format!(
+                    "{}; pot needs devenv 2.4 or newer for per-thread projects (`--from`)",
+                    devenv.detail
+                );
+            }
+        }
+    }
+    checks.push(devenv);
 
     // Nix is usually how devenv is installed, but a standalone devenv can work
     // without it on the PATH. Report, do not fail.
@@ -315,4 +327,19 @@ fn first_line(text: &str) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_string)
+}
+
+/// The first `major.minor` number in a version line.
+fn version(text: &str) -> Option<(u32, u32)> {
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+        let mut parts = word.split('.');
+        let (Some(major), Some(minor)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if let (Ok(major), Ok(minor)) = (major.parse(), minor.parse()) {
+            return Some((major, minor));
+        }
+    }
+    None
 }

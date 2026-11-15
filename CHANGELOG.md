@@ -2,19 +2,58 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-15
 
-This is the project's first changelog. Entries under `Unreleased` cover the
-CLI as it stands, including commands that shipped in `pot-v0.1.0`.
+`pot` is now licensed under EUPL-1.2.
 
 ### Added
 
-- `pot up <profile>` creates or reuses a worktree per repo for a thread and then runs devenv with one input override per worktree.
-- `pot clone <profile> [--dry-run]` creates missing `repos/<name>` checkouts from the manifest URLs, and `up` and `ci` do the same before they need a repo.
-- `pot doctor [--json]` is a read-only preflight that names the first missing layer and the command that fixes it, including missing canonical clones.
-- `pot status [--json]`, `pot down`, `pot clean`, `pot ci`, and `pot ls` cover thread state, teardown, verification, and discovery.
-- Progress on stderr: a phase line and a spinner for the running action on a terminal, and one plain line per action through a pipe; `--quiet`, `POT_QUIET`, `POT_NO_TUI`, and `NO_COLOR` control it.
-- `DEVENV_TUI=false` for the foreground devenv child when stdout is a pipe and `DEVENV_TUI` is unset, so CI logs carry no terminal control codes.
-- A static musl build as `packages.static` and a cram release artifact that needs no host glibc or libgcc.
+- Per-thread devenv projects under `.pot/threads/<thread>`. Each thread has
+  its own process manager, ports, `.devenv` state, and `devenv.lock`, so two
+  threads of one profile can run at the same time. `pot down <profile>
+  --thread <t>` stops one thread.
+- `pot status` prints a `THREAD` column and adds `thread` to every `--json`
+  row. With no argument, it reports the thread containing the current
+  directory, or every thread from the stack root.
+- `pot up` refuses a missing profile directory or `devenv.nix` before writing
+  any worktree.
+- `pot clean` refuses a thread whose devenv process manager is still running,
+  and removes the per-thread project directory with the worktrees.
+- Manifest validation: repo and profile names, relative `clone` and
+  `devenv_dir` paths, non-empty profiles, duplicate repo entries, empty
+  values, and unknown keys are errors. Malformed TOML exits 2.
+- CLI help for every command, argument, and flag.
+- `pot doctor` requires devenv 2.4 or newer, the first version with
+  `--from`.
 
-[Unreleased]: https://gitlab.techtailors.net/slopkit/pot/-/commits/main
+### Changed
+
+- `pot up` runs `devenv --from path:<profile> -o <repo> path:<worktree> … up`
+  from the thread project directory instead of running in the profile
+  directory.
+- `pot down` runs `devenv --from path:<profile> down` in the thread project
+  directory. `--thread` now selects a thread instead of being ignored.
+- `pot status --json` rows include `thread`. This changes the JSON shape.
+- Worktree paths passed to worktrunk are literal, not `{{ repo }}`
+  templates. A `clone` path whose directory name differs from the manifest
+  repo name now gets the planned worktree path.
+- `wt remove` uses `--foreground` and `--no-hooks`.
+- `pot clean` refuses branches with commits not on the default branch until
+  `--force` is set.
+- `pot clean` accepts a detached worktree by passing its path to
+  `wt remove`.
+- `pot up` verifies the path in the `wt switch` JSON and fails when worktrunk
+  puts the worktree somewhere else.
+- Removed unused `assert_cmd` and `predicates` dev-dependencies.
+
+### Fixed
+
+- `pot clean` no longer deletes unmerged commits without `--force`.
+- The published 0.1.0 artifact predated `pot clone`, `pot doctor`, progress,
+  and `--quiet`; 0.2.0 is built from the current CLI.
+- The `wt switch` JSON parser reads the current top-level `path` field and
+  keeps the old nested shape as a fallback.
+- `pot status` no longer loses the thread name in JSON output.
+- Manifest parse errors exit 2 with the file name.
+
+[0.2.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.1.0...pot-v0.2.0

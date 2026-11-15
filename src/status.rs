@@ -18,39 +18,41 @@ pub fn status(
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
-    let names = thread::names(m, thread)?;
-    let multiple = names.len() > 1;
-    let mut report = Vec::with_capacity(names.len());
+    let names = match thread {
+        Some(name) => thread::names(m, Some(name))?,
+        None => match thread::current(m) {
+            Some(name) => thread::names(m, Some(&name))?,
+            None => thread::names(m, None)?,
+        },
+    };
+
+    let mut rows = Vec::new();
     for name in names {
         progress.info(format!("thread {name}: reading worktree state"));
-        report.push((name.clone(), thread::rows(m, &name, progress, runner)?));
+        rows.extend(thread::rows(m, &name, progress, runner)?);
     }
 
     let mut out = io::stdout().lock();
     if json {
-        let flat: Vec<&Row> = report.iter().flat_map(|(_, rows)| rows).collect();
-        writeln!(out, "{}", serde_json::to_string(&flat)?)?;
+        writeln!(out, "{}", serde_json::to_string(&rows)?)?;
         out.flush()?;
         return Ok(());
     }
 
-    for (name, rows) in &report {
-        if multiple {
-            writeln!(out, "thread: {name}")?;
-        }
-        write_table(&mut out, rows)?;
-    }
+    write_table(&mut out, &rows)?;
     out.flush()?;
     Ok(())
 }
 
-/// `REPO  BRANCH  STATE  AHEAD  PATH`, padded and aligned.
+/// `THREAD  REPO  BRANCH  STATE  AHEAD  PATH`, padded and aligned.
 fn write_table(out: &mut impl Write, rows: &[Row]) -> io::Result<()> {
-    let header: [String; 5] = ["REPO", "BRANCH", "STATE", "AHEAD", "PATH"].map(str::to_string);
-    let cells: Vec<[String; 5]> = rows
+    let header: [String; 6] =
+        ["THREAD", "REPO", "BRANCH", "STATE", "AHEAD", "PATH"].map(str::to_string);
+    let cells: Vec<[String; 6]> = rows
         .iter()
         .map(|row| {
             [
+                row.thread.clone(),
                 row.repo.clone(),
                 row.branch.clone(),
                 if row.dirty { "dirty" } else { "clean" }.to_string(),
@@ -64,7 +66,7 @@ fn write_table(out: &mut impl Write, rows: &[Row]) -> io::Result<()> {
         })
         .collect();
 
-    let mut widths = [0usize; 5];
+    let mut widths = [0usize; 6];
     for (index, cell) in header.iter().enumerate() {
         widths[index] = width(cell);
     }
@@ -81,7 +83,7 @@ fn write_table(out: &mut impl Write, rows: &[Row]) -> io::Result<()> {
     Ok(())
 }
 
-fn write_row(out: &mut impl Write, cells: &[String; 5], widths: &[usize; 5]) -> io::Result<()> {
+fn write_row(out: &mut impl Write, cells: &[String; 6], widths: &[usize; 6]) -> io::Result<()> {
     let mut line = String::new();
     for (index, cell) in cells.iter().enumerate() {
         line.push_str(cell);

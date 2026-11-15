@@ -3,7 +3,8 @@
 //! Each fake appends its argv to `$ARGV_LOG`, one argument per line, then a
 //! `WORKTRUNK_CONFIG_PATH=<value>` line, then `---`. Behaviour comes from
 //! `$LIST_JSON`, `$LIST_JSON_DIR`, `$LIST_EXIT`, `$SWITCH_JSON`,
-//! `$SWITCH_EXIT`, `$SWITCH_FAIL_REPO`, `$FIXTURE_JSON`, `$FIXTURE_EXIT`.
+//! `$SWITCH_OK_JSON`, `$SWITCH_EXIT`, `$SWITCH_FAIL_REPO`, `$FIXTURE_JSON`,
+//! `$FIXTURE_EXIT`.
 //!
 //! `$LIST_JSON_DIR` serves one fixture per repo, picked from the `-C` clone's
 //! directory name: `<dir>/<repo>.json`.
@@ -34,7 +35,11 @@ devenv_dir = "profiles/chat"
 const SCRIPT: &str = r#"#!/bin/sh
 : "${ARGV_LOG:=/dev/null}"
 if [ "${1:-}" = "--version" ]; then
-  printf '%s\n' "${FAKE_VERSION:-fake 0.0.0}"
+  case "$(basename "$0")" in
+    *devenv*) printf '%s\n' "${DEVENV_VERSION:-devenv 2.4.0 (x86_64-linux)}" ;;
+    *git*)    printf '%s\n' "${GIT_VERSION:-git version 2.50.0}" ;;
+    *)        printf '%s\n' "${WT_VERSION:-wt 0.81.0}" ;;
+  esac
   exit 0
 fi
 {
@@ -47,11 +52,20 @@ fi
 sub=other
 for a in "$@"; do
   case "$a" in
+    processes) sub=processes; break ;;
     list|switch|remove|clone) sub="$a"; break ;;
   esac
 done
 
 case "$sub" in
+  processes)
+    if [ "${PROCESSES_RUNNING:-0}" = "1" ]; then
+      printf 'aweb  ready  ports: http:8080\n'
+      exit 0
+    fi
+    printf 'No process manager is running. Start processes first with `devenv up -d`\n' >&2
+    exit 1
+    ;;
   clone)
     target=
     for a in "$@"; do target="$a"; done
@@ -82,7 +96,7 @@ case "$sub" in
         exit "${SWITCH_EXIT:-1}"
         ;;
     esac
-    if [ -n "${SWITCH_JSON:-}" ]; then cat "$SWITCH_JSON"; fi
+    if [ -n "${SWITCH_OK_JSON:-}" ]; then cat "$SWITCH_OK_JSON"; fi
     exit 0
     ;;
   *)
@@ -191,6 +205,13 @@ exit 0
         path
     }
 
+    /// Create the per-thread devenv project and its profile marker.
+    pub fn project(&self, thread: &str, profile: &str) {
+        let dir = self.root().join(".pot/threads").join(thread);
+        fs::create_dir_all(&dir).expect("create project dir");
+        fs::write(dir.join("profile"), format!("{profile}\n")).expect("write profile marker");
+    }
+
     /// Create `threads/<thread>/<repo>` for each repo, so the directory-derived
     /// state sees a thread.
     pub fn thread(&self, thread: &str, repos: &[&str]) {
@@ -223,7 +244,9 @@ exit 0
             .env_remove("POT_ROOT")
             .env_remove("POT_QUIET")
             .env_remove("POT_NO_TUI")
-            .env_remove("FAKE_VERSION")
+            .env_remove("DEVENV_VERSION")
+            .env_remove("WT_VERSION")
+            .env_remove("GIT_VERSION")
             .env_remove("WORKTRUNK_CONFIG_PATH")
             .env_remove("FIXTURE_JSON")
             .env_remove("FIXTURE_EXIT")
@@ -231,7 +254,9 @@ exit 0
             .env_remove("LIST_JSON_DIR")
             .env_remove("LIST_EXIT")
             .env_remove("SWITCH_JSON")
+            .env_remove("SWITCH_OK_JSON")
             .env_remove("SWITCH_EXIT")
+            .env_remove("PROCESSES_RUNNING")
             .env_remove("SWITCH_FAIL_REPO");
         cmd
     }
