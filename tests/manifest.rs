@@ -101,6 +101,201 @@ repos = ["ui", "ghost"]
     assert!(pot::config::is_usage_error(&err));
 }
 
+fn write_manifest(text: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("pot.toml"), text).expect("write manifest");
+    dir
+}
+
+#[test]
+fn an_unknown_repo_field_is_a_usage_error() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+branch = "main"
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("unknown field parses");
+    let msg = err.to_string();
+    assert!(msg.contains("unknown field"), "{msg}");
+    assert!(msg.contains("branch"), "{msg}");
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn malformed_toml_is_a_usage_error_naming_the_file() {
+    let dir = write_manifest("[stack\ndefault_branch = \"main\"\n");
+
+    let err = Manifest::load(dir.path()).expect_err("malformed manifest parses");
+    let msg = err.to_string();
+    assert!(msg.contains("cannot parse"), "{msg}");
+    assert!(
+        msg.contains(&dir.path().join("pot.toml").display().to_string()),
+        "{msg}"
+    );
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn an_empty_profile_is_refused() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+
+[profiles.empty]
+repos = []
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("empty profile parses");
+    assert!(err.to_string().contains("lists no repos"), "{err}");
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn a_duplicate_repo_in_a_profile_is_refused() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+
+[profiles.web]
+repos = ["api", "api"]
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("duplicate repo parses");
+    assert!(err.to_string().contains("lists repo 'api' twice"), "{err}");
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn a_repo_name_that_is_a_path_is_refused() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos."../api"]
+url = "git@example.com:api.git"
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("path repo parses");
+    assert!(err.to_string().contains("repo name '../api'"), "{err}");
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn a_profile_name_that_is_a_path_is_refused() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+
+[profiles."../web"]
+repos = ["api"]
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("path profile parses");
+    assert!(err.to_string().contains("profile name '../web'"), "{err}");
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn an_empty_url_or_ref_is_refused() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = ""
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("empty url parses");
+    assert!(err.to_string().contains("empty url"), "{err}");
+    assert!(pot::config::is_usage_error(&err));
+
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+ref = ""
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("empty ref parses");
+    assert!(err.to_string().contains("empty ref"), "{err}");
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn a_clone_path_outside_the_root_is_refused() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+clone = "../api"
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("escaping clone parses");
+    assert!(
+        err.to_string().contains("clone must be a relative path"),
+        "{err}"
+    );
+    assert!(pot::config::is_usage_error(&err));
+}
+
+#[test]
+fn a_devenv_dir_outside_the_root_is_refused() {
+    let dir = write_manifest(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.api]
+url = "git@example.com:api.git"
+
+[profiles.web]
+repos = ["api"]
+devenv_dir = "/tmp/web"
+"#,
+    );
+
+    let err = Manifest::load(dir.path()).expect_err("absolute devenv_dir parses");
+    assert!(
+        err.to_string()
+            .contains("devenv_dir must be a relative path"),
+        "{err}"
+    );
+    assert!(pot::config::is_usage_error(&err));
+}
+
 #[test]
 fn missing_manifest_names_the_path_and_is_a_usage_error() {
     let dir = tempfile::tempdir().expect("tempdir");

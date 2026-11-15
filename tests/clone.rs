@@ -147,10 +147,8 @@ fn up_dry_run_prints_the_clone_and_a_create_switch_without_asking_wt() {
 
     // The missing clone cannot know the branch, so the create form is printed
     // without a `wt list` call for it.
-    let thread_dir = root.join("threads/chat").display().to_string();
     let switch = pot::argv::switch_argv(
         &wt,
-        root,
         &pot::plan::Worktree {
             repo: "ui".to_string(),
             clone: root.join("repos/ui"),
@@ -165,7 +163,6 @@ fn up_dry_run_prints_the_clone_and_a_create_switch_without_asking_wt() {
         stdout.contains(&pot::exec::shell_join(&switch)),
         "missing create switch in:\n{stdout}"
     );
-    let _ = thread_dir;
 
     let lists: Vec<Vec<String>> = stack
         .calls()

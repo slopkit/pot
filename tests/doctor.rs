@@ -59,6 +59,22 @@ fn doctor_survives_a_missing_devenv_and_prints_the_hint() {
 }
 
 #[test]
+fn doctor_refuses_an_old_devenv() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["doctor"])
+        .env("DEVENV_VERSION", "devenv 2.3.0 (x86_64-linux)")
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "doctor: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FAIL  devenv"), "{stdout}");
+    assert!(stdout.contains("2.4 or newer"), "{stdout}");
+}
+
+#[test]
 fn doctor_names_a_profile_repo_that_has_no_declaration() {
     let stack = Stack::with_manifest(
         r#"

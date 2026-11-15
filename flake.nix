@@ -74,6 +74,8 @@
           ];
         };
 
+        formatter = pkgs.nixfmt;
+
         checks.default = pot;
         checks.static = potStatic;
       }

@@ -6,21 +6,18 @@ use std::path::Path;
 
 use crate::plan::{ThreadPlan, Worktree};
 
-/// `wt -C <clone> --config-set 'worktree-path = "<root>/threads/<thread>/{{ repo }}"' switch …`
-pub fn switch_argv(
-    wt: &str,
-    root: &Path,
-    w: &Worktree,
-    branch: &str,
-    base: &str,
-    create: bool,
-) -> Vec<String> {
+/// `wt -C <clone> --config-set 'worktree-path = "<absolute worktree>"' switch …`
+///
+/// The path is literal, not worktrunk's `{{ repo }}` template. Worktrunk fills
+/// `{{ repo }}` with the clone directory name, which need not match the
+/// manifest repo name, and two clones can share a basename.
+pub fn switch_argv(wt: &str, w: &Worktree, branch: &str, base: &str, create: bool) -> Vec<String> {
     let mut argv = vec![
         wt.to_string(),
         "-C".to_string(),
         w.clone.display().to_string(),
         "--config-set".to_string(),
-        worktree_path_config(root, w),
+        worktree_path_config(w),
         "switch".to_string(),
     ];
 
@@ -39,17 +36,22 @@ pub fn switch_argv(
     argv
 }
 
-/// `wt -C <clone> remove <branch> --force --force-delete --yes`, from the
-/// clone path alone: `clean` reads the branch from a worktrunk row.
-pub fn remove_argv_for(wt: &str, clone: &Path, branch: &str) -> Vec<String> {
+/// `wt -C <clone> remove <branch-or-path> --force --force-delete --foreground
+/// --no-hooks --yes`, from the clone path alone: `clean` reads the branch from
+/// a worktrunk row. `--foreground` makes worktrunk remove the worktree before
+/// pot deletes the thread directory. `--no-hooks` keeps user worktrunk hooks
+/// out of a pot cleanup.
+pub fn remove_argv_for(wt: &str, clone: &Path, target: &str) -> Vec<String> {
     vec![
         wt.to_string(),
         "-C".to_string(),
         clone.display().to_string(),
         "remove".to_string(),
-        branch.to_string(),
+        target.to_string(),
         "--force".to_string(),
         "--force-delete".to_string(),
+        "--foreground".to_string(),
+        "--no-hooks".to_string(),
         "--yes".to_string(),
     ]
 }
@@ -69,9 +71,18 @@ pub fn list_argv(wt: &str, clone: &Path, branches: bool) -> Vec<String> {
     argv
 }
 
-/// `devenv -o <repo> path:<worktree> … up`
+/// `devenv --from path:<profile> -o <repo> path:<worktree> … up`
+///
+/// `--from` loads the profile's `devenv.nix` and `devenv.yaml` while the
+/// per-thread project directory is the working directory. That keeps the
+/// profile shared and the process manager, ports, and `.devenv` state
+/// per thread.
 pub fn up_argv(devenv: &str, plan: &ThreadPlan) -> Vec<String> {
-    let mut argv = vec![devenv.to_string()];
+    let mut argv = vec![
+        devenv.to_string(),
+        "--from".to_string(),
+        format!("path:{}", plan.devenv_dir.display()),
+    ];
     for worktree in &plan.worktrees {
         argv.push("-o".to_string());
         argv.push(worktree.repo.clone());
@@ -81,9 +92,14 @@ pub fn up_argv(devenv: &str, plan: &ThreadPlan) -> Vec<String> {
     argv
 }
 
-/// `devenv down`
-pub fn down_argv(devenv: &str) -> Vec<String> {
-    vec![devenv.to_string(), "down".to_string()]
+/// `devenv --from path:<profile> down`
+pub fn down_argv(devenv: &str, profile_dir: &Path) -> Vec<String> {
+    vec![
+        devenv.to_string(),
+        "--from".to_string(),
+        format!("path:{}", profile_dir.display()),
+        "down".to_string(),
+    ]
 }
 
 /// `devenv test` — canonical refs, no overrides.
@@ -92,12 +108,6 @@ pub fn test_argv(devenv: &str) -> Vec<String> {
 }
 
 /// The per-call worktrunk config that keeps worktrees inside the thread.
-fn worktree_path_config(root: &Path, w: &Worktree) -> String {
-    let thread_dir = w
-        .path
-        .parent()
-        .map(|parent| parent.strip_prefix(root).unwrap_or(parent))
-        .unwrap_or_else(|| Path::new(""));
-    let path = root.join(thread_dir).join("{{ repo }}");
-    format!("worktree-path = \"{}\"", path.display())
+fn worktree_path_config(w: &Worktree) -> String {
+    format!("worktree-path = \"{}\"", w.path.display())
 }

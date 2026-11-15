@@ -41,9 +41,9 @@ fn table_shows_a_dirty_ahead_worktree() {
     assert!(out.status.success(), "status: {:?}", out.status);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let expected = format!(
-        "REPO  BRANCH      STATE  AHEAD  PATH\n\
-         rig   stack/chat  clean  -      {}\n\
-         ui    stack/chat  dirty  ↑1     {}\n",
+        "THREAD  REPO  BRANCH      STATE  AHEAD  PATH\n\
+         chat    rig   stack/chat  clean  -      {}\n\
+         chat    ui    stack/chat  dirty  ↑1     {}\n",
         worktree("rig").display(),
         worktree("ui").display(),
     );
@@ -90,8 +90,8 @@ fn a_worktree_missing_from_the_list_is_skipped() {
     assert!(out.status.success(), "status: {:?}", out.status);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let expected = format!(
-        "REPO  BRANCH      STATE  AHEAD  PATH\n\
-         rig   stack/chat  clean  -      {}\n",
+        "THREAD  REPO  BRANCH      STATE  AHEAD  PATH\n\
+         chat    rig   stack/chat  clean  -      {}\n",
         worktree("rig").display(),
     );
     assert_eq!(stdout, expected);
@@ -171,16 +171,103 @@ fn no_argument_reports_every_thread_sorted() {
     assert!(out.status.success(), "status: {:?}", out.status);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let expected = format!(
-        "thread: alpha\n\
-         REPO  BRANCH       STATE  AHEAD  PATH\n\
-         rig   stack/alpha  clean  -      {}\n\
-         thread: beta\n\
-         REPO  BRANCH      STATE  AHEAD  PATH\n\
-         ui    stack/beta  clean  -      {}\n",
+        "THREAD  REPO  BRANCH       STATE  AHEAD  PATH\n\
+         alpha   rig   stack/alpha  clean  -      {}\n\
+         beta    ui    stack/beta   clean  -      {}\n",
         root.join("threads/alpha/rig").display(),
         root.join("threads/beta/ui").display(),
     );
     assert_eq!(stdout, expected);
+}
+
+#[test]
+fn status_from_inside_a_thread_selects_that_thread() {
+    let stack = Stack::new();
+    let root = stack.root();
+    stack.thread("alpha", &["rig"]);
+    stack.thread("beta", &["ui"]);
+    let lists = stack.list_fixtures(&[
+        (
+            "rig",
+            list_payload(
+                &root.join("repos/rig"),
+                &root.join("threads/alpha/rig"),
+                "stack/alpha",
+                0,
+                Changes::CLEAN,
+            ),
+        ),
+        (
+            "ui",
+            list_payload(
+                &root.join("repos/ui"),
+                &root.join("threads/beta/ui"),
+                "stack/beta",
+                0,
+                Changes::CLEAN,
+            ),
+        ),
+    ]);
+
+    let out = stack
+        .pot(&["status"])
+        .current_dir(root.join("threads/beta/ui"))
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("beta"), "{stdout}");
+    assert!(!stdout.contains("alpha"), "{stdout}");
+    assert_eq!(stdout.lines().count(), 2, "{stdout}");
+}
+
+#[test]
+fn json_for_every_thread_names_each_row() {
+    let stack = Stack::new();
+    let root = stack.root();
+    stack.thread("alpha", &["rig"]);
+    stack.thread("beta", &["ui"]);
+    let lists = stack.list_fixtures(&[
+        (
+            "rig",
+            list_payload(
+                &root.join("repos/rig"),
+                &root.join("threads/alpha/rig"),
+                "stack/alpha",
+                0,
+                Changes::CLEAN,
+            ),
+        ),
+        (
+            "ui",
+            list_payload(
+                &root.join("repos/ui"),
+                &root.join("threads/beta/ui"),
+                "stack/beta",
+                0,
+                Changes::CLEAN,
+            ),
+        ),
+    ]);
+
+    let out = stack
+        .pot(&["status", "--json"])
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let rows: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("status --json is valid JSON");
+    let threads: Vec<&str> = rows
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|row| row["thread"].as_str().expect("thread"))
+        .collect();
+    assert_eq!(threads, vec!["alpha", "beta"]);
 }
 
 #[test]
@@ -298,10 +385,10 @@ fn json_emits_the_rows_as_one_array() {
     let expected = format!(
         concat!(
             "[{{",
-            r#""repo":"rig","branch":"stack/chat","path":"{}","#,
+            r#""thread":"chat","repo":"rig","branch":"stack/chat","path":"{}","#,
             r#""modified":false,"untracked":false,"ahead":0,"behind":0,"dirty":false"#,
             "}},{{",
-            r#""repo":"ui","branch":"stack/chat","path":"{}","#,
+            r#""thread":"chat","repo":"ui","branch":"stack/chat","path":"{}","#,
             r#""modified":true,"untracked":false,"ahead":1,"behind":0,"dirty":true"#,
             "}}]\n",
         ),
@@ -340,8 +427,8 @@ fn a_symlinked_root_still_produces_rows() {
     assert!(out.status.success(), "status: {:?}", out.status);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let expected = format!(
-        "REPO  BRANCH      STATE  AHEAD  PATH\n\
-         rig   stack/chat  clean  -      {}\n",
+        "THREAD  REPO  BRANCH      STATE  AHEAD  PATH\n\
+         chat    rig   stack/chat  clean  -      {}\n",
         root.join("threads/chat/rig").display(),
     );
     assert_eq!(stdout, expected);
@@ -375,8 +462,8 @@ fn a_symlinked_worktree_path_still_matches() {
     assert!(out.status.success(), "status: {:?}", out.status);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let expected = format!(
-        "REPO  BRANCH      STATE  AHEAD  PATH\n\
-         rig   stack/chat  clean  -      {}\n",
+        "THREAD  REPO  BRANCH      STATE  AHEAD  PATH\n\
+         chat    rig   stack/chat  clean  -      {}\n",
         root.join("threads/chat/rig").display(),
     );
     assert_eq!(stdout, expected);

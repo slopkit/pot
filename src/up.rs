@@ -1,15 +1,17 @@
 //! `pot up`: materialize the thread, then hand the terminal to devenv.
 
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::argv;
 use crate::clone;
-use crate::config::Manifest;
+use crate::config::{ConfigError, Manifest};
 use crate::exec::{self, Cmd, Exec, Output, Runner};
-use crate::plan::{self, Worktree};
+use crate::plan::{self, ThreadPlan, Worktree};
 use crate::progress::Progress;
 
 /// Materialize every worktree of the thread, then exec `devenv … up`.
@@ -39,6 +41,8 @@ pub fn up(
     exec::require_wt()?;
     if !dry_run {
         exec::require_devenv()?;
+        require_profile(&plan)?;
+        prepare_project(&plan, profile)?;
     }
 
     // One phase for the thread itself, one per repo, one to hand off to devenv.
@@ -64,7 +68,6 @@ pub fn up(
                 // so print the create form without asking worktrunk.
                 let switch = Cmd::new(argv::switch_argv(
                     &wt,
-                    &m.root,
                     worktree,
                     &plan.branch,
                     &worktree.base,
@@ -106,7 +109,6 @@ pub fn up(
         };
         let switch = Cmd::new(argv::switch_argv(
             &wt,
-            &m.root,
             worktree,
             &plan.branch,
             &worktree.base,
@@ -151,11 +153,27 @@ pub fn up(
             ));
         }
 
+        if let Some(actual) = reported_path(&output.stdout) {
+            if !same_path(&actual, &worktree.path) {
+                return Err(detail_failure(
+                    &switch,
+                    &materialized,
+                    Some((worktree, actual.clone())),
+                    format!(
+                        "worktrunk put the worktree at {actual}, expected {}\n\
+                         hint: the branch may already be checked out in another worktree; \
+                         remove it or use a different thread",
+                        worktree.path.display()
+                    ),
+                ));
+            }
+        }
+
         materialized.push(worktree);
         println!("{} -> {}", worktree.repo, worktree.path.display());
     }
 
-    let cmd = Cmd::new(argv::up_argv(&devenv, &plan)).with_cwd(plan.devenv_dir.clone());
+    let cmd = Cmd::new(argv::up_argv(&devenv, &plan)).with_cwd(plan.project_dir.clone());
     progress.phase(total, total, "devenv");
     if dry_run {
         println!("{}", cmd.display());
@@ -163,7 +181,9 @@ pub fn up(
     }
 
     progress.info(format!(
-        "starting the stack in {}",
+        "starting thread {} in {} (profile {})",
+        plan.thread,
+        plan.project_dir.display(),
         plan.devenv_dir.display()
     ));
     progress.command(&cmd);
@@ -171,6 +191,49 @@ pub fn up(
     progress.finish();
     std::io::stdout().flush()?;
     exe.exec(&exec::non_interactive(cmd))
+}
+
+/// Fail before the first worktree when the profile has no devenv project.
+fn require_profile(plan: &ThreadPlan) -> Result<()> {
+    if !plan.devenv_dir.is_dir() {
+        return Err(ConfigError::ProfileIncomplete {
+            dir: plan.devenv_dir.clone(),
+            detail: "directory is missing".to_string(),
+        }
+        .into());
+    }
+    if !plan.devenv_dir.join("devenv.nix").is_file() {
+        return Err(ConfigError::ProfileIncomplete {
+            dir: plan.devenv_dir.clone(),
+            detail: "has no devenv.nix".to_string(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Create the per-thread devenv project and record which profile it belongs to.
+///
+/// The profile marker lets `pot clean` check whether the thread's process
+/// manager is still running without asking for the profile again.
+fn prepare_project(plan: &ThreadPlan, profile: &str) -> Result<()> {
+    fs::create_dir_all(&plan.project_dir)
+        .with_context(|| format!("cannot create {}", plan.project_dir.display()))?;
+    fs::write(plan.project_dir.join("profile"), format!("{profile}\n")).with_context(|| {
+        format!(
+            "cannot write the profile marker in {}",
+            plan.project_dir.display()
+        )
+    })
+}
+
+/// Compare a path reported by worktrunk with the path pot planned.
+fn same_path(actual: &str, expected: &Path) -> bool {
+    let actual = Path::new(actual);
+    match (fs::canonicalize(actual), fs::canonicalize(expected)) {
+        (Ok(actual), Ok(expected)) => actual == expected,
+        _ => actual == expected,
+    }
 }
 
 /// A subprocess that ran and failed: the command, what already exists, and the
@@ -237,9 +300,11 @@ struct BranchItem {
     branch: Option<String>,
 }
 
-/// The `worktree.path` in a `wt switch --format=json` payload.
+/// A `wt switch --format=json` payload. Current worktrunk prints `path` at the
+/// top level; older payloads nested it under `worktree`.
 #[derive(Debug, Deserialize)]
 struct SwitchReport {
+    path: Option<String>,
     worktree: Option<WorktreePath>,
 }
 
@@ -260,5 +325,7 @@ fn branch_exists(stdout: &str, branch: &str) -> Result<bool> {
 /// The worktree path worktrunk reports for a switch, even on a nonzero exit.
 fn reported_path(stdout: &str) -> Option<String> {
     let report: SwitchReport = serde_json::from_str(stdout).ok()?;
-    report.worktree.map(|worktree| worktree.path)
+    report
+        .path
+        .or_else(|| report.worktree.map(|worktree| worktree.path))
 }

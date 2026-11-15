@@ -8,7 +8,7 @@ use std::fs;
 use anyhow::{bail, Context, Result};
 
 use crate::argv;
-use crate::config::{ConfigError, Manifest};
+use crate::config::{is_plain_name, ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
 use crate::progress::Progress;
 use crate::thread;
@@ -28,7 +28,7 @@ pub fn clean(
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
-    if !thread::is_plain_name(thread) {
+    if !is_plain_name(thread) {
         return Err(ConfigError::UnknownThread {
             name: thread.to_string(),
         }
@@ -36,8 +36,10 @@ pub fn clean(
     }
     thread::names(m, Some(thread))?;
     exec::require_wt()?;
+    ensure_not_running(m, thread, progress, runner)?;
 
     let thread_dir = m.root.join("threads").join(thread);
+    let project_dir = m.root.join(".pot/threads").join(thread);
     progress.info(format!("thread {thread}: checking worktree state"));
     let rows = thread::rows(m, thread, progress, runner)?;
 
@@ -50,6 +52,21 @@ pub fn clean(
         bail!(
             "thread '{thread}' has dirty worktrees: {}; nothing removed (use --force)",
             dirty.join(", ")
+        );
+    }
+
+    // A clean worktree can still hold commits that are not on the default
+    // branch. worktrunk's --force-delete would delete that branch, so refuse
+    // until the caller says --force.
+    let unmerged: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.ahead > 0)
+        .map(|row| row.repo.as_str())
+        .collect();
+    if !unmerged.is_empty() && !force {
+        bail!(
+            "thread '{thread}' has commits not on the default branch: {}; nothing removed (use --force)",
+            unmerged.join(", ")
         );
     }
 
@@ -68,10 +85,17 @@ pub fn clean(
         let Some(repo) = m.repos.get(&row.repo) else {
             continue;
         };
+        // A detached worktree has no branch name; worktrunk also accepts the
+        // worktree path.
+        let target = if row.branch == "-" {
+            row.path.clone()
+        } else {
+            row.branch.clone()
+        };
         commands.push((
             row.repo.as_str(),
             row.branch.clone(),
-            Cmd::new(argv::remove_argv_for(&wt, &repo.clone, &row.branch))
+            Cmd::new(argv::remove_argv_for(&wt, &repo.clone, &target))
                 .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string()),
         ));
     }
@@ -84,6 +108,12 @@ pub fn clean(
             "rm -rf {}",
             exec::shell_quote(&thread_dir.display().to_string())
         );
+        if project_dir.is_dir() {
+            println!(
+                "rm -rf {}",
+                exec::shell_quote(&project_dir.display().to_string())
+            );
+        }
         return Ok(());
     }
 
@@ -120,10 +150,57 @@ pub fn clean(
 
     fs::remove_dir_all(&thread_dir)
         .with_context(|| format!("cannot remove {}", thread_dir.display()))?;
+    if project_dir.is_dir() {
+        fs::remove_dir_all(&project_dir)
+            .with_context(|| format!("cannot remove {}", project_dir.display()))?;
+    }
     progress.info(format!(
         "thread {thread}: removed ({} worktree(s))",
         removed.len()
     ));
+    Ok(())
+}
+
+/// Refuse to delete a thread whose per-thread devenv process manager is still
+/// running. `devenv processes list` exits 0 only while a manager answers.
+fn ensure_not_running(
+    m: &Manifest,
+    thread: &str,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    let project_dir = m.root.join(".pot/threads").join(thread);
+    let marker = project_dir.join("profile");
+    let Ok(profile) = fs::read_to_string(&marker) else {
+        return Ok(());
+    };
+    let profile = profile.trim();
+    let Ok(resolved) = m.profile(profile) else {
+        return Ok(());
+    };
+    if !exec::program_exists(&exec::devenv_bin()) {
+        return Ok(());
+    }
+
+    progress.info(format!(
+        "thread {thread}: checking whether the stack is running"
+    ));
+    let cmd = Cmd::new(vec![
+        exec::devenv_bin(),
+        "--from".to_string(),
+        format!("path:{}", resolved.devenv_dir.display()),
+        "processes".to_string(),
+        "list".to_string(),
+    ])
+    .with_cwd(project_dir);
+    if let Ok(output) = runner.run(&cmd) {
+        if output.success() {
+            bail!(
+                "thread '{thread}' is still running; stop it with `pot down {profile} --thread {thread}` \
+                 before cleaning"
+            );
+        }
+    }
     Ok(())
 }
 

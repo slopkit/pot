@@ -5,7 +5,7 @@
 {
   languages.rust = {
     enable = true;
-    # toolchain comes from rust-toolchain.toml
+    # nixpkgs provides Rust here; rust-toolchain.toml pins rustup outside Nix.
   };
 
   packages = with pkgs; [
