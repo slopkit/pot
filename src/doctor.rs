@@ -73,12 +73,7 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
     ));
     checks.push(probe("wt", &exec::wt_bin(), &exec::wt_hint(), runner));
     if m.stack.worktree_backend == WorktreeBackend::Twig {
-        checks.push(probe(
-            "twig",
-            &exec::twig_bin(),
-            "install git-twig (e.g. `cargo install git-twig --locked`) or set POT_TWIG",
-            runner,
-        ));
+        checks.push(probe("twig", &exec::twig_bin(), &exec::twig_hint(), runner));
     }
     let mut devenv = probe("devenv", &exec::devenv_bin(), &exec::devenv_hint(), runner);
     if devenv.status == Status::Ok {

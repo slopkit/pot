@@ -7,12 +7,11 @@ pot owns the stack manifest and the thread layout. It calls `devenv` for environ
 ## Requirements
 
 - `git`
-- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs worktrunk (`wt`) and devenv 2.4 or newer on `PATH`.
+- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs worktrunk (`wt`), devenv 2.4 or newer, and, for the twig backend, git-twig on `PATH`.
 
-The released `pot` artifact is a cram binary that carries `pot`, devenv 2.4 or newer, and worktrunk. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
+The released `pot` artifact is a cram binary that carries `pot`, devenv 2.4 or newer, worktrunk, and git-twig. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
 
 devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
-A stack that sets `worktree_backend = "twig"` also needs git-twig (`git-twig`) on `PATH`; the artifact does not carry it.
 
 `pot doctor` checks these tools, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
 

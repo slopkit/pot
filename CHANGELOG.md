@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- The cram artifact now carries git-twig 0.5.0 next to `pot`, devenv, and
+  worktrunk, so `worktree_backend = "twig"` works from the released binary
+  without a separate install. `pot doctor` names the artifact when the bundled
+  `git-twig` is missing.
 - `[stack].worktree_backend = "twig"` creates thread worktrees with git-twig
   instead of worktrunk. Twig shares unchanged tracked files with a nearby
   checkout through CoW. Worktrunk still checks, lists, and removes the
