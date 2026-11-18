@@ -48,22 +48,19 @@
     <line x1="56" y1="296" x2="1140" y2="296" stroke="#1e232d"/>
 
     <text x="736" y="204" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="700" fill="#e879f9">full</text>
-    <text x="736" y="228" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">4 repos</text>
-    <text x="736" y="247" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">344 MB</text>
-    <text x="736" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">4m 51s cold</text>
-    <text x="736" y="285" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">14s cached</text>
+    <text x="736" y="228" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">344 MB</text>
+    <text x="736" y="247" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">4m 51s cold</text>
+    <text x="736" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">14s cached</text>
 
     <text x="876" y="204" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="700" fill="#e8e8ec">frontend</text>
-    <text x="876" y="228" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">2 repos</text>
-    <text x="876" y="247" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">248 MB</text>
-    <text x="876" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">1m 25s cold</text>
-    <text x="876" y="285" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">9s cached</text>
+    <text x="876" y="228" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">248 MB</text>
+    <text x="876" y="247" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">1m 25s cold</text>
+    <text x="876" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">9s cached</text>
 
     <text x="1016" y="204" font-family="Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="700" fill="#e8e8ec">backend</text>
-    <text x="1016" y="228" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">2 repos</text>
-    <text x="1016" y="247" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">96 MB</text>
-    <text x="1016" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">3m 26s cold</text>
-    <text x="1016" y="285" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">8s cached</text>
+    <text x="1016" y="228" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" fill="#9aa0ae">96 MB</text>
+    <text x="1016" y="247" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">3m 26s cold</text>
+    <text x="1016" y="266" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" fill="#7f8696">8s cached</text>
 
     <line x1="56" y1="350" x2="700" y2="350" stroke="#1e232d"/>
     <line x1="56" y1="404" x2="700" y2="404" stroke="#1e232d"/>
