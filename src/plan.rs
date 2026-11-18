@@ -19,6 +19,8 @@ pub struct ThreadPlan {
     /// `.devenv`, and a `profile` marker, so two threads of one profile do not
     /// share ports or processes.
     pub project_dir: PathBuf,
+    /// Thread whose worktrees seed this thread with gitignored files.
+    pub seed: Option<String>,
     pub worktrees: Vec<Worktree>,
 }
 
@@ -53,6 +55,10 @@ pub fn thread_plan(
         .map(str::to_string)
         .unwrap_or_else(|| format!("stack/{thread}"));
 
+    if resolved.copy_ignored_from.as_deref() == Some(thread.as_str()) {
+        return Err(ConfigError::SeedIsSelf { thread }.into());
+    }
+
     let worktrees = resolved
         .repos
         .iter()
@@ -70,6 +76,7 @@ pub fn thread_plan(
         branch,
         devenv_dir: resolved.devenv_dir,
         project_dir,
+        seed: resolved.copy_ignored_from,
         worktrees,
     })
 }

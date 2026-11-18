@@ -148,6 +148,11 @@ pub fn wt_bin() -> String {
     std::env::var("POT_WT").unwrap_or_else(|_| "wt".to_string())
 }
 
+/// The git-twig executable: `POT_TWIG`, else `git-twig`.
+pub fn twig_bin() -> String {
+    std::env::var("POT_TWIG").unwrap_or_else(|_| "git-twig".to_string())
+}
+
 /// The devenv executable: `POT_DEVENV`, else `devenv`.
 pub fn devenv_bin() -> String {
     std::env::var("POT_DEVENV").unwrap_or_else(|_| "devenv".to_string())
@@ -188,6 +193,13 @@ pub fn require(program: &str, hint: &str) -> Result<()> {
 
 pub fn require_wt() -> Result<()> {
     require(&wt_bin(), &wt_hint())
+}
+
+pub fn require_twig() -> Result<()> {
+    require(
+        &twig_bin(),
+        "install git-twig (e.g. `cargo install git-twig --locked`) or set POT_TWIG",
+    )
 }
 
 pub fn require_devenv() -> Result<()> {

@@ -26,6 +26,7 @@ fn sample_plan() -> pot::plan::ThreadPlan {
         branch: "stack/t1".to_string(),
         devenv_dir: PathBuf::from("/r/envs/chat"),
         project_dir: PathBuf::from("/r/.pot/threads/t1"),
+        seed: None,
         worktrees: vec![
             Worktree {
                 repo: "rig".to_string(),
@@ -228,4 +229,92 @@ fn base_defaults_to_each_repo_ref_and_explicit_base_wins() {
         .map(|w| w.base.as_str())
         .collect();
     assert_eq!(bases, vec!["release/1", "release/1"]);
+}
+
+fn manifest_with(profile: &str) -> (tempfile::TempDir, Manifest) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let text = format!(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[profiles.{profile}]
+repos = ["rig"]
+copy_ignored_from = "cache"
+"#
+    );
+    std::fs::write(dir.path().join("pot.toml"), text).expect("write manifest");
+    let m = Manifest::load(dir.path()).expect("manifest parses");
+    (dir, m)
+}
+
+#[test]
+fn copy_ignored_from_becomes_the_plan_seed() {
+    let (_dir, m) = manifest_with("chat");
+    let plan = thread_plan(&m, "chat", Some("t1"), None, None).expect("plan");
+
+    assert_eq!(plan.seed.as_deref(), Some("cache"));
+}
+
+#[test]
+fn a_thread_cannot_seed_itself() {
+    let (_dir, m) = manifest_with("chat");
+    let err = thread_plan(&m, "chat", Some("cache"), None, None).expect_err("self seed");
+
+    assert!(
+        err.to_string()
+            .contains("cannot be its own copy_ignored_from seed"),
+        "err: {err}"
+    );
+}
+
+#[test]
+fn copy_ignored_argv_names_both_branches() {
+    let argv =
+        pot::argv::copy_ignored_argv("wt", Path::new("/r/repos/rig"), "stack/cache", "stack/t1");
+
+    assert_eq!(
+        argv,
+        vec![
+            "wt",
+            "-C",
+            "/r/repos/rig",
+            "step",
+            "copy-ignored",
+            "--from",
+            "stack/cache",
+            "--to",
+            "stack/t1",
+        ]
+    );
+}
+
+#[test]
+fn twig_new_argv_creates_a_branch_and_worktree() {
+    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", true);
+
+    assert_eq!(
+        argv,
+        vec![
+            "git-twig",
+            "new",
+            "-b",
+            "stack/t1",
+            "/r/threads/t1/ui",
+            "main",
+        ]
+    );
+}
+
+#[test]
+fn twig_new_argv_resumes_an_existing_branch() {
+    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", false);
+
+    assert_eq!(
+        argv,
+        vec!["git-twig", "new", "/r/threads/t1/ui", "stack/t1"]
+    );
 }

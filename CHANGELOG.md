@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `[stack].worktree_backend = "twig"` creates thread worktrees with git-twig
+  instead of worktrunk. Twig shares unchanged tracked files with a nearby
+  checkout through CoW. Worktrunk still checks, lists, and removes the
+  worktrees, so `status`, `clean`, and branch cleanup are unchanged. The
+  default remains `worktrunk`; `POT_TWIG` overrides the executable and
+  `pot doctor` checks it when the backend is enabled.
+
+- `[profiles.<name>] copy_ignored_from = "<thread>"` seeds new threads with
+  another thread's gitignored files (build caches, `node_modules`, `.env`)
+  using `wt step copy-ignored`, after the worktrees exist and before devenv
+  starts. Worktrunk reflinks per file on APFS, btrfs, and XFS, so an 11.6 GB
+  copy costs no extra disk. A missing seed worktree or a failed copy is a
+  warning; the thread still starts. `pot up --dry-run` prints the copy
+  commands.
+- `tests/bench.sh` measures a thread's cost against a real stack: plan, clone,
+  worktree, the plain-git control, copy from a seed thread, clean, and — with
+  `--full` — time to ready, resume, and residency. Results are in
+  `docs/benchmark.md`.
+
 ## [0.3.1] - 2026-11-18
 
 ### Fixed
@@ -25,6 +48,7 @@ The released artifact is now self-contained apart from `git` and Nix.
 - The Rust minimum is 1.99; `rust-toolchain.toml` pins 1.99.1.
 - `pot doctor` no longer checks for the `nix` executable or flake support: devenv 2.4 embeds Nix and opens the store in process.
 - A `pot` built with `nix build .#pot` still uses the `devenv` and `wt` on `PATH`; only the cram artifact carries them.
+
 
 ## [0.2.0] - 2026-11-15
 

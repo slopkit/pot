@@ -324,3 +324,99 @@ fn discover_walks_up_to_the_manifest_root() {
     assert_eq!(m.root, root);
     assert_eq!(m.stack.default_branch, "trunk");
 }
+
+fn manifest_in(dir: &std::path::Path, profile_body: &str) -> anyhow::Result<Manifest> {
+    let text = format!(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[profiles.chat]
+repos = ["rig"]
+{profile_body}
+"#
+    );
+    std::fs::write(dir.join("pot.toml"), text).expect("write manifest");
+    Manifest::load(dir)
+}
+
+#[test]
+fn copy_ignored_from_is_optional() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let m = manifest_in(dir.path(), "").expect("parses");
+    assert_eq!(m.profiles["chat"].copy_ignored_from, None);
+    assert_eq!(m.profile("chat").expect("profile").copy_ignored_from, None);
+}
+
+#[test]
+fn copy_ignored_from_is_kept_on_the_profile_and_the_resolved_profile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let m = manifest_in(dir.path(), "copy_ignored_from = \"cache\"").expect("parses");
+
+    assert_eq!(
+        m.profiles["chat"].copy_ignored_from.as_deref(),
+        Some("cache")
+    );
+    assert_eq!(
+        m.profile("chat")
+            .expect("profile")
+            .copy_ignored_from
+            .as_deref(),
+        Some("cache")
+    );
+}
+
+#[test]
+fn invalid_copy_ignored_from_is_a_config_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = manifest_in(dir.path(), "copy_ignored_from = \"cache/one\"")
+        .expect_err("slash is not a thread name");
+
+    assert!(err.to_string().contains("copy_ignored_from"), "err: {err}");
+}
+
+fn manifest_with_stack(dir: &std::path::Path, stack_body: &str) -> anyhow::Result<Manifest> {
+    let text = format!(
+        r#"
+[stack]
+default_branch = "main"
+{stack_body}
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[profiles.chat]
+repos = ["rig"]
+"#
+    );
+    std::fs::write(dir.join("pot.toml"), text).expect("write manifest");
+    Manifest::load(dir)
+}
+
+#[test]
+fn worktree_backend_defaults_to_worktrunk() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let m = manifest_with_stack(dir.path(), "").expect("parses");
+    assert_eq!(
+        m.stack.worktree_backend,
+        pot::config::WorktreeBackend::Worktrunk
+    );
+}
+
+#[test]
+fn worktree_backend_twig_parses() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let m = manifest_with_stack(dir.path(), "worktree_backend = \"twig\"").expect("parses");
+    assert_eq!(m.stack.worktree_backend, pot::config::WorktreeBackend::Twig);
+}
+
+#[test]
+fn unknown_worktree_backend_is_a_config_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = manifest_with_stack(dir.path(), "worktree_backend = \"git\"")
+        .expect_err("only worktrunk and twig are valid");
+    assert!(err.to_string().contains("worktree_backend"), "err: {err}");
+}

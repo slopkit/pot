@@ -10,7 +10,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::clone::is_git_checkout;
-use crate::config::Manifest;
+use crate::config::{Manifest, WorktreeBackend};
 use crate::exec::{self, Cmd, Runner};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -72,6 +72,14 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
         runner,
     ));
     checks.push(probe("wt", &exec::wt_bin(), &exec::wt_hint(), runner));
+    if m.stack.worktree_backend == WorktreeBackend::Twig {
+        checks.push(probe(
+            "twig",
+            &exec::twig_bin(),
+            "install git-twig (e.g. `cargo install git-twig --locked`) or set POT_TWIG",
+            runner,
+        ));
+    }
     let mut devenv = probe("devenv", &exec::devenv_bin(), &exec::devenv_hint(), runner);
     if devenv.status == Status::Ok {
         if let Some((major, minor)) = version(&devenv.detail) {
