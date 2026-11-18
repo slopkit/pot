@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/header.svg" alt="pot stack board: a labelled sample stack with illustrative sizes and first-run estimates, four repositories from different origins, and three profiles with disk and cold and cached totals" width="1200">
+</p>
+
 # pot
 
 pot runs a stack of repositories as one devenv environment, with a separate branch and worktree per task. A task is a thread: one branch in every repo, one worktree per repo under `threads/<thread>/`, and its own devenv project under `.pot/threads/<thread>/`. Threads do not share a process manager, ports, or `.devenv` state, so two tasks can run at the same time.
