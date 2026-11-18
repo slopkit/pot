@@ -67,8 +67,9 @@
     <line x1="56" y1="458" x2="700" y2="458" stroke="#1e232d"/>
 
     <text x="56" y="319" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="600" fill="#e8e8ec">api</text>
+    <text x="88" y="319" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" fill="#7f8696">· upstream</text>
     <text x="700" y="319" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">84 MB</text>
-    <text x="56" y="340" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" fill="#9aa0ae">gitlab <tspan fill="#7f8696">· upstream</tspan></text>
+    <text x="56" y="340" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">gitlab.com/my-org/api</text>
     <text x="700" y="340" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7f8696">clone 6s · build 3m 12s</text>
     <rect x="56" y="346" width="644" height="4" rx="2" fill="#1e232d"/>
     <rect x="56" y="346" width="19.5" height="4" fill="#7f8696"/>
@@ -78,8 +79,9 @@
     <circle cx="1070" cy="323" r="4.5" fill="#9aa0ae"/>
 
     <text x="56" y="373" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="600" fill="#e8e8ec">web</text>
+    <text x="94" y="373" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" fill="#7f8696">· fork</text>
     <text x="700" y="373" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">212 MB</text>
-    <text x="56" y="394" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" fill="#9aa0ae">github <tspan fill="#7f8696">· fork</tspan></text>
+    <text x="56" y="394" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">github.com/my-org/web</text>
     <text x="700" y="394" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7f8696">clone 11s · build 48s</text>
     <rect x="56" y="400" width="644" height="4" rx="2" fill="#1e232d"/>
     <rect x="56" y="400" width="35.8" height="4" fill="#7f8696"/>
@@ -89,8 +91,9 @@
     <circle cx="1070" cy="377" r="4.5" fill="none" stroke="#252a36" stroke-width="1.5"/>
 
     <text x="56" y="427" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="600" fill="#e8e8ec">ui</text>
+    <text x="76" y="427" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" fill="#7f8696">· upstream</text>
     <text x="700" y="427" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">36 MB</text>
-    <text x="56" y="448" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" fill="#9aa0ae">codeberg <tspan fill="#7f8696">· upstream</tspan></text>
+    <text x="56" y="448" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">codeberg.org/my-org/ui</text>
     <text x="700" y="448" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7f8696">clone 4s · build 22s</text>
     <rect x="56" y="454" width="644" height="4" rx="2" fill="#1e232d"/>
     <rect x="56" y="454" width="13" height="4" fill="#7f8696"/>
@@ -100,8 +103,9 @@
     <circle cx="1070" cy="431" r="4.5" fill="none" stroke="#252a36" stroke-width="1.5"/>
 
     <text x="56" y="481" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="600" fill="#e8e8ec">infra</text>
+    <text x="98" y="481" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" fill="#7f8696">· mirror</text>
     <text x="700" y="481" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">12 MB</text>
-    <text x="56" y="502" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" fill="#9aa0ae">git.wito.dev <tspan fill="#7f8696">· mirror</tspan></text>
+    <text x="56" y="502" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" fill="#9aa0ae">git.wito.dev/wito/infra</text>
     <text x="700" y="502" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" fill="#7f8696">clone 0s · build 8s</text>
     <rect x="56" y="508" width="644" height="4" rx="2" fill="#1e232d"/>
     <rect x="56" y="508" width="26" height="4" fill="#9aa0ae" fill-opacity="0.55"/>
