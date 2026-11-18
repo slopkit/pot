@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-11-18
+
+### Fixed
+
+- `pot up`, `pot status`, and `pot clean` check the `wt list --format=json`
+  schema before reading it. Schema 1 (the old bare array) and a newer schema
+  now stop with a hint naming the fix instead of a failed or partial parse.
+
 ## [0.3.0] - 2026-11-15
 
 The released artifact is now self-contained apart from `git` and Nix.
@@ -72,5 +80,6 @@ The released artifact is now self-contained apart from `git` and Nix.
 - `pot status` no longer loses the thread name in JSON output.
 - Manifest parse errors exit 2 with the file name.
 
+[0.3.1]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.2.0...pot-v0.3.1
 [0.3.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.2.0...pot-v0.3.0
 [0.2.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.1.0...pot-v0.2.0

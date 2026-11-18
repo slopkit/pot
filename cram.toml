@@ -9,7 +9,7 @@
 # `libgcc_s.so.1: cannot open shared object file`.
 [[app]]
 name = "pot"
-version = "0.3.0"
+version = "0.3.1"
 domain = "pot.slopkit.dev"
 channels = ["stable"]
 flake = ".#cram"

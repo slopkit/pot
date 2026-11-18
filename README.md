@@ -23,7 +23,7 @@ From a checkout, with Nix installed:
 $ nix build .#pot              # pot only; uses devenv and wt from PATH
 $ nix build .#cram             # the release bundle: pot + devenv + worktrunk
 $ ./result/bin/pot --version
-pot 0.3.0
+pot 0.3.1
 ```
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
