@@ -18,6 +18,7 @@ use crate::clone;
 use crate::config::{is_plain_name, ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
 use crate::progress::Progress;
+use crate::wt;
 
 /// One repo's state inside a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -129,6 +130,11 @@ pub fn rows(
                 output.stderr_tail(20)
             );
         }
+
+        wt::require_list_schema(
+            &output.stdout,
+            &format!("repo '{repo}' in thread '{thread}'"),
+        )?;
 
         let list: List = serde_json::from_str(&output.stdout).with_context(|| {
             format!("cannot parse `wt list` output for repo '{repo}' in thread '{thread}'")

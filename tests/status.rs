@@ -470,6 +470,33 @@ fn a_symlinked_worktree_path_still_matches() {
 }
 
 #[test]
+fn a_newer_list_schema_is_refused_with_an_upgrade_hint() {
+    let stack = Stack::new();
+    let root = stack.root();
+    stack.thread("chat", &["rig"]);
+    let payload = list_payload(
+        &root.join("repos/rig"),
+        &root.join("threads/chat/rig"),
+        "stack/chat",
+        0,
+        Changes::CLEAN,
+    )
+    .replace("\"schema\":2", "\"schema\":3");
+    let lists = stack.list_fixtures(&[("rig", payload)]);
+
+    let out = stack
+        .pot(&["status", "chat"])
+        .env("LIST_JSON_DIR", &lists)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("JSON schema 3"), "{stderr}");
+    assert!(stderr.contains("upgrade pot"), "{stderr}");
+}
+
+#[test]
 fn a_thread_name_that_is_a_path_is_a_usage_error() {
     let stack = Stack::new();
     let root = stack.root();

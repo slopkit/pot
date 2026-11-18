@@ -84,7 +84,7 @@ case "$sub" in
     elif [ -n "${LIST_JSON:-}" ]; then
       cat "$LIST_JSON"
     else
-      printf '%s' '{"items":[]}'
+      printf '%s' '{"schema":2,"items":[]}'
     fi
     exit "${LIST_EXIT:-0}"
     ;;
@@ -182,7 +182,7 @@ impl Stack {
 
 for a in "$@"; do
   case "$a" in
-    list) printf '%s' '{"items":[]}' ;;
+    list) printf '%s' '{"schema":2,"items":[]}' ;;
     switch) rm -f "$0" ;;
   esac
 done

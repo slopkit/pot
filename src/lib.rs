@@ -13,3 +13,4 @@ pub mod progress;
 pub mod status;
 pub mod thread;
 pub mod up;
+pub mod wt;

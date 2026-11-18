@@ -13,6 +13,7 @@ use crate::config::{ConfigError, Manifest};
 use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::plan::{self, ThreadPlan, Worktree};
 use crate::progress::Progress;
+use crate::wt;
 
 /// Materialize every worktree of the thread, then exec `devenv … up`.
 ///
@@ -96,7 +97,8 @@ pub fn up(
             return Err(failure(&list, &output, &materialized, None));
         }
 
-        let create = match branch_exists(&output.stdout, &plan.branch) {
+        let schema = wt::require_list_schema(&output.stdout, &format!("repo '{}'", worktree.repo));
+        let create = match schema.and_then(|()| branch_exists(&output.stdout, &plan.branch)) {
             Ok(exists) => !exists,
             Err(err) => {
                 return Err(detail_failure(

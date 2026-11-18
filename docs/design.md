@@ -156,6 +156,12 @@ wt -C <clone> remove <branch-or-worktree-path> --force --force-delete \
 `--foreground` makes worktrunk finish before pot deletes the thread directory.
 `--no-hooks` keeps user hooks out of a pot cleanup.
 
+pot reads the schema-2 `wt list` envelope and checks its `schema` field before
+reading any item. Schema 1 is the older bare array, and a later number may keep
+`items` while changing what a field means, so a mismatch stops with the fixing
+hint (remove `[list] json-schema = 1`, or upgrade pot) instead of a partial
+read.
+
 devenv, from `.pot/threads/<thread>`, with one `-o <repo> path:<worktree>` per
 profile repo, in profile order:
 

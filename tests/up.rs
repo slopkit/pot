@@ -64,7 +64,7 @@ fn dry_run_prints_the_resume_form_when_the_branch_exists() {
     let wt = stack.wt.display().to_string();
     let list = stack.write(
         "branches.json",
-        r#"{"items":[{"branch":"main"},{"branch":"stack/chat"}]}"#,
+        r#"{"schema":2,"items":[{"branch":"main"},{"branch":"stack/chat"}]}"#,
     );
 
     let out = stack
@@ -98,7 +98,7 @@ fn a_commit_subject_named_like_the_branch_is_not_a_branch() {
     let stack = Stack::new();
     let list = stack.write(
         "branches.json",
-        r#"{"items":[{"branch":"main","head":{"subject":"stack/chat"}}]}"#,
+        r#"{"schema":2,"items":[{"branch":"main","head":{"subject":"stack/chat"}}]}"#,
     );
 
     let out = stack
@@ -132,6 +132,59 @@ fn malformed_list_json_stops_before_any_switch() {
             .iter()
             .all(|call| !call.argv.iter().any(|arg| arg == "switch")),
         "switched with an unreadable list: {:?}",
+        stack.calls()
+    );
+}
+
+#[test]
+fn a_schema_1_list_stops_before_any_switch_and_names_the_fix() {
+    let stack = Stack::new();
+    let list = stack.write(
+        "branches.json",
+        r#"[{"branch":"main"},{"branch":"stack/chat"}]"#,
+    );
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .env("LIST_JSON", &list)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("JSON schema 1"), "{stderr}");
+    assert!(stderr.contains("json-schema = 1"), "{stderr}");
+    assert!(
+        stack
+            .calls()
+            .iter()
+            .all(|call| !call.argv.iter().any(|arg| arg == "switch")),
+        "switched with schema 1: {:?}",
+        stack.calls()
+    );
+}
+
+#[test]
+fn a_newer_list_schema_stops_before_any_switch_with_an_upgrade_hint() {
+    let stack = Stack::new();
+    let list = stack.write("branches.json", r#"{"schema":3,"items":[]}"#);
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .env("LIST_JSON", &list)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "status: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("JSON schema 3"), "{stderr}");
+    assert!(stderr.contains("upgrade pot"), "{stderr}");
+    assert!(
+        stack
+            .calls()
+            .iter()
+            .all(|call| !call.argv.iter().any(|arg| arg == "switch")),
+        "switched with schema 3: {:?}",
         stack.calls()
     );
 }
@@ -277,7 +330,7 @@ fn up_resumes_an_existing_branch_without_create() {
     let clone = |repo: &str| root.join("repos").join(repo).display().to_string();
     let list = stack.write(
         "branches.json",
-        r#"{"items":[{"branch":"main"},{"branch":"stack/chat"}]}"#,
+        r#"{"schema":2,"items":[{"branch":"main"},{"branch":"stack/chat"}]}"#,
     );
 
     let out = stack
