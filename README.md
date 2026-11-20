@@ -32,6 +32,8 @@ pot 0.3.1
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
 
+A release tag looks like `pot-v0.3.1`. Its version must match the `version` in `Cargo.toml` and `cram.toml`. The test stage fails when either file disagrees, so a tagged build cannot ship under the wrong version.
+
 Building with cargo outside Nix needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides a Rust that meets that minimum, plus `wt`, `curl`, `jq`, and `git`, but not `devenv`. `bash tests/e2e.sh` needs `wt`, `devenv`, and `curl` on `PATH` and exits 0 with `skip: missing from PATH: devenv` without them; `devenv shell` has all three. `cargo test --locked` runs the suite in either shell, and from `devenv shell` `bash tests/e2e.sh` runs the end-to-end script against real `wt` and `devenv`.
 
 ## Write a manifest

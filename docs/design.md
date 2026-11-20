@@ -91,7 +91,8 @@ copy_ignored_from = "cache"   # optional: seed new threads from thread "cache"
 - `copy_ignored_from` is optional and names a thread. It must be a plain
   name, and a thread may not seed itself.
 - Repo and profile names use letters, digits, `.`, `_`, and `-`, and do not
-  start with a dot.
+  start with a dot. Thread names given to `pot up --thread`,
+  `pot status <thread>`, and `pot clean <thread>` follow the same rule.
 - `clone` and `devenv_dir` are relative to the root and may not contain `..`.
 - A profile must list at least one repo and may not list one twice.
 - Unknown keys are errors. A typo such as `branch =` instead of `ref =` fails
@@ -117,7 +118,8 @@ pot ls
   commands, and the `-o` arguments) without touching anything except
   read-only `wt list` calls.
 - `down` runs `devenv --from path:<profile> down` in the thread's project
-  directory; worktrees stay. The default thread is the profile name.
+  directory; worktrees stay. The default thread is the one containing the
+  current directory, else the profile name.
 - `status` prints one row per repo: thread, repo, branch, dirty, ahead, path.
   `--json` emits the same data as an array. With no argument, it reports the
   thread containing the current directory, or every thread when run from the
@@ -138,7 +140,9 @@ pot ls
   verification mode against canonical refs.
 - `ls` lists profiles and threads.
 
-Thread default: `<profile>`. Branch default: `stack/<thread>`.
+Thread defaults: `up` uses `<profile>`; `down` and `status` use the thread
+containing the current directory. `down` then falls back to `<profile>`, and
+`status` falls back to every thread. Branch default: `stack/<thread>`.
 
 ## Subprocess contracts
 
