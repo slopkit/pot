@@ -101,7 +101,7 @@ $ pot pull chat
 $ pot up chat
 ```
 
-`pot pull` without an argument opens a numbered checklist of the manifest's repos: every repo starts selected, one line toggles numbers, a blank line confirms. `pot pull <profile>` selects the profile's repos in profile order, `pot pull <profile> <repo>` selects one, and `pot pull --all` selects every repo in repo-name order. Every thread worktree that lists a selected repo is rebased onto the new base, so no thread is left on a mixed set of bases. A dirty or mid-rebase worktree, a dirty canonical clone, and a local ref with commits not on its origin stop the run instead of being overwritten. `--dry-run` prints the git commands without moving a ref.
+`pot pull` without an argument opens a numbered checklist of the manifest's repos and needs a terminal on stdin (otherwise it exits 2: pass a profile, a profile and repo, or `--all`): every repo starts selected, one line toggles numbers, a blank line confirms. `pot pull <profile>` selects the profile's repos in profile order, `pot pull <profile> <repo>` selects one, and `pot pull --all` selects every repo in repo-name order. Every thread worktree that lists a selected repo is rebased onto the new base, so no thread is left on a mixed set of bases. A dirty or mid-rebase worktree, a dirty canonical clone, and a local ref with commits not on its origin stop the run instead of being overwritten. `--dry-run` prints the git commands without moving a ref.
 
 ## Commands
 

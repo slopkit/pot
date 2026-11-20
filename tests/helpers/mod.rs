@@ -319,12 +319,28 @@ exit 0
         fs::write(dir.join("profile"), format!("{profile}\n")).expect("write profile marker");
     }
 
-    /// Create `threads/<thread>/<repo>` for each repo, so the directory-derived
-    /// state sees a thread.
+    /// Create `threads/<thread>/<repo>` for each repo, with a `.git` marker so
+    /// the worktree checks in `pull` see a checkout. Other commands derive the
+    /// state from worktrunk fixtures and ignore the marker.
     pub fn thread(&self, thread: &str, repos: &[&str]) {
         for repo in repos {
+            fs::create_dir_all(
+                self.root()
+                    .join("threads")
+                    .join(thread)
+                    .join(repo)
+                    .join(".git"),
+            )
+            .expect("create thread dir");
+        }
+    }
+
+    /// Create plain `threads/<thread>/<repo>` directories with no `.git`, to
+    /// model a stray directory that is not a worktree.
+    pub fn bare_thread_dir(&self, thread: &str, repos: &[&str]) {
+        for repo in repos {
             fs::create_dir_all(self.root().join("threads").join(thread).join(repo))
-                .expect("create thread dir");
+                .expect("create bare thread dir");
         }
     }
 

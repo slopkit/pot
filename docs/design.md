@@ -137,15 +137,17 @@ pot ls
 - `pull` moves canonical refs and replays threads. With no argument it opens a
   numbered checklist on the terminal: `ALL` and every repo start selected, one
   input line toggles numbers, a blank line confirms, and EOF or an empty
-  confirmation prints `nothing selected` and exits 0. `<profile>` selects the
+  confirmation prints `nothing selected` and exits 0. A non-terminal stdin is
+  exit 2 with a hint to pass a profile, a profile and repo, or `--all`. `<profile>` selects the
   profile's repos in profile order, `<profile> <repo>` selects one of them
   (exit 2 otherwise), and `--all` selects every manifest repo in repo-name
   order, which is how the manifest map is already keyed. Threads follow the selected
   repos: every thread whose profile lists a selected repo replays, including
   threads of other profiles, and a repo the thread's profile no longer lists
   is left alone. The read-only preflight refuses a running process manager, a
-  worktree already mid-rebase, and a dirty worktree in a selected repo before
-  any ref moves; a missing worktree is a warning and a per-repo skip. Phase 1
+  worktree already mid-rebase, a worktree on a detached HEAD, and a dirty
+  worktree in a selected repo before any ref moves; a missing worktree, or a
+  directory that is not a git worktree, is a warning and a per-repo skip. Phase 1
   clones a missing canonical checkout, refuses a clone whose HEAD is not the
   repo's `ref` (except a clone this run created, which is checked out), a
   dirty clone, and a local ref with commits not on `origin/<ref>`, then runs

@@ -241,11 +241,23 @@ fn preflight(
         thread::ensure_not_running(m, &thread.thread, "pulling", progress, runner)?;
 
         for repo in thread.repos.iter_mut() {
-            if !repo.worktree.is_dir() {
-                progress.warn(format!(
-                    "repo {}: no worktree in thread {}; skipped, run `pot up` to create it",
-                    repo.repo.name, thread.thread
-                ));
+            if !clone::is_git_checkout(&repo.worktree) {
+                // `git -C <dir>` finds the enclosing repository when `<dir>`
+                // has no `.git`, so a plain directory must not reach phase 2:
+                // it would rebase the stack root's own checkout.
+                if repo.worktree.is_dir() {
+                    progress.warn(format!(
+                        "repo {}: {} in thread {} is not a git worktree; skipped, run `pot up` to recreate it",
+                        repo.repo.name,
+                        repo.worktree.display(),
+                        thread.thread
+                    ));
+                } else {
+                    progress.warn(format!(
+                        "repo {}: no worktree in thread {}; skipped, run `pot up` to create it",
+                        repo.repo.name, thread.thread
+                    ));
+                }
                 repo.missing = true;
             }
         }
@@ -259,6 +271,18 @@ fn preflight(
                     repo.repo.name,
                     thread.thread,
                     dir.display(),
+                    path = path,
+                );
+            }
+        }
+
+        for repo in &live {
+            if head_branch(&repo.worktree, progress, runner)? == "HEAD" {
+                let path = repo.worktree.display();
+                bail!(
+                    "repo {} in thread {}: worktree {path} is on a detached HEAD, so a rebase there would move the detached commit and leave the thread's branch behind\nhint: check out the thread's branch in {path}, then retry `pot pull`\npreflight is read-only; nothing was pulled",
+                    repo.repo.name,
+                    thread.thread,
                     path = path,
                 );
             }
@@ -346,19 +370,12 @@ fn move_pins(
                 );
             }
         } else {
-            let head = Cmd::new(argv::git_head_argv(&git, &repo.clone));
-            let head = read_only(
-                progress,
-                runner,
-                &head,
-                format!("repo {}: reading HEAD", repo.name),
-            )?;
-            let head = head.trim();
+            let head = head_branch(&repo.clone, progress, runner)?;
             if head != repo.base_ref {
                 let what = if head == "HEAD" {
                     "a detached HEAD"
                 } else {
-                    head
+                    head.as_str()
                 };
                 bail!(
                     "repo {}: canonical clone {} is on {}, not {}; nothing pulled for it\nhint: switch the canonical clone to {} first, or set the repo's `ref` to {} in pot.toml\n{}",
@@ -574,6 +591,18 @@ fn rebase_failure(
         state,
         done,
     )
+}
+
+/// The branch checked out at `path`, or `HEAD` when it is detached.
+fn head_branch(path: &Path, progress: &Progress, runner: &dyn Runner) -> Result<String> {
+    let cmd = Cmd::new(argv::git_head_argv(&exec::git_bin(), path));
+    let stdout = read_only(
+        progress,
+        runner,
+        &cmd,
+        format!("{}: reading HEAD", path.display()),
+    )?;
+    Ok(stdout.trim().to_string())
 }
 
 /// True when `path` has no staged, unstaged, or untracked changes.

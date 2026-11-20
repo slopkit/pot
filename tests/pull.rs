@@ -179,6 +179,9 @@ fn pull_moves_the_pins_in_profile_order_then_replays_the_thread() {
         ));
     }
     for name in ["rig", "ui"] {
+        expected.push(head(&git, &worktree(&stack, "chat", name)));
+    }
+    for name in ["rig", "ui"] {
         expected.push(status(&git, &worktree(&stack, "chat", name)));
     }
     for name in ["rig", "ui"] {
@@ -602,6 +605,99 @@ fn a_missing_worktree_is_one_warning_and_the_other_repos_still_replay() {
         rebases,
         vec![rebase(&git, &stack.root().join("threads/chat/ui"), "main")]
     );
+}
+
+#[test]
+fn a_directory_that_is_not_a_worktree_is_a_warning_and_a_skip() {
+    let stack = Stack::new();
+    stack.bare_thread_dir("chat", &["rig"]);
+    stack.thread("chat", &["ui"]);
+    stack.project("chat", "chat");
+
+    let out = stack.pot(&["pull", "chat"]).output().expect("run pot");
+
+    assert!(
+        out.status.success(),
+        "pull: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("is not a git worktree; skipped"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("thread chat"), "{stderr}");
+
+    let calls = git_calls(&stack);
+    assert!(
+        calls
+            .iter()
+            .all(|argv| !argv.iter().any(|arg| arg.contains("threads/chat/rig"))),
+        "pull ran git in a directory that is not a worktree: {calls:?}"
+    );
+    let rebases: Vec<Vec<String>> = calls
+        .into_iter()
+        .filter(|argv| argv.iter().any(|arg| arg == "rebase"))
+        .collect();
+    let git = stack.git.display().to_string();
+    assert_eq!(
+        rebases,
+        vec![rebase(&git, &stack.root().join("threads/chat/ui"), "main")]
+    );
+}
+
+#[test]
+fn a_detached_worktree_stops_the_preflight() {
+    let stack = Stack::new();
+    chat_thread(&stack);
+    let fixtures = stack.git_fixtures(&[("rig", "head", "HEAD\n")]);
+
+    let out = stack
+        .pot(&["pull", "chat"])
+        .env("GIT_FIXTURES_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "pull: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("repo rig in thread chat"), "{stderr}");
+    assert!(stderr.contains("detached HEAD"), "{stderr}");
+    assert!(stderr.contains("threads/chat/rig"), "{stderr}");
+    assert!(
+        !verbs(&git_calls(&stack))
+            .iter()
+            .any(|verb| verb == "fetch" || verb == "merge" || verb == "rebase"),
+        "a detached worktree let a ref move"
+    );
+}
+
+#[test]
+fn a_conflict_reports_the_repos_already_replayed() {
+    let stack = Stack::new();
+    chat_thread(&stack);
+    let fixtures = stack.git_fixtures(&[
+        ("ui", "rebase-exit", "1\n"),
+        ("ui", "rebase-leaves-state", "1\n"),
+    ]);
+
+    let out = stack
+        .pot(&["pull", "chat"])
+        .env("GIT_FIXTURES_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "pull: {:?}", out.status);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("repo ui in thread chat failed to rebase"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("replayed: chat/rig"),
+        "the report does not list the replayed worktree: {stderr}"
+    );
+    assert!(!stderr.contains("replayed: none"), "{stderr}");
 }
 
 #[test]
