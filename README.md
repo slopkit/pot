@@ -6,7 +6,7 @@
 
 pot runs a stack of repositories as one devenv environment, with a separate branch and worktree per task. A task is a thread: one branch in every repo, one worktree per repo under `threads/<thread>/`, and its own devenv project under `.pot/threads/<thread>/`. Threads do not share a process manager, ports, or `.devenv` state, so two tasks can run at the same time.
 
-pot owns the stack manifest and the thread layout. It calls `devenv` for environments and processes, and worktrunk (`wt`) for worktrees and branches.
+pot owns the stack manifest and the thread layout. It calls `devenv` for environments and processes, and worktrunk (`wt`) for worktrees and branches. With `worktree_backend = "twig"`, git-twig creates the worktrees and worktrunk still checks, lists, and removes them.
 
 ## Requirements
 
@@ -17,7 +17,7 @@ The released `pot` artifact is a cram binary that carries `pot`, devenv 2.4 or n
 
 devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
 
-`pot doctor` checks these tools, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
+`pot doctor` checks these tools (git-twig only when `worktree_backend = "twig"`), the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
 
 ## Build
 
@@ -25,7 +25,7 @@ From a checkout, with Nix installed:
 
 ```console
 $ nix build .#pot              # pot only; uses devenv and wt from PATH
-$ nix build .#cram             # the release bundle: pot + devenv + worktrunk
+$ nix build .#cram             # the release bundle: pot + devenv + worktrunk + git-twig
 $ ./result/bin/pot --version
 pot 0.3.1
 ```
@@ -61,7 +61,8 @@ Defaults:
 
 - `worktree_backend` is `worktrunk`; set it to `twig` to create worktrees with
   copy-on-write from a nearby checkout. Worktrunk still lists, reports, and
-  removes them, so `status` and `clean` do not change.
+  removes them, so `status` and `clean` do not change. `POT_TWIG` overrides the
+  executable, which defaults to `git-twig`.
 - `clone` is `repos/<name>`, relative to the stack root.
 - `ref` is `[stack].default_branch`.
 - `devenv_dir` is `profiles/<profile>`.

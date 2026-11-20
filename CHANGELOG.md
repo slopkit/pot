@@ -16,7 +16,6 @@ All notable changes to this project are documented here. The format follows [Kee
   worktrees, so `status`, `clean`, and branch cleanup are unchanged. The
   default remains `worktrunk`; `POT_TWIG` overrides the executable and
   `pot doctor` checks it when the backend is enabled.
-
 - `[profiles.<name>] copy_ignored_from = "<thread>"` seeds new threads with
   another thread's gitignored files (build caches, `node_modules`, `.env`)
   using `wt step copy-ignored`, after the worktrees exist and before devenv
