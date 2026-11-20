@@ -103,6 +103,8 @@ $ pot up chat
 
 `pot pull` without an argument opens a numbered checklist of the manifest's repos and needs a terminal on stdin (otherwise it exits 2: pass a profile, a profile and repo, or `--all`): every repo starts selected, one line toggles numbers, a blank line confirms. `pot pull <profile>` selects the profile's repos in profile order, `pot pull <profile> <repo>` selects one, and `pot pull --all` selects every repo in repo-name order. Every thread worktree that lists a selected repo is rebased onto the new base, so no thread is left on a mixed set of bases. A dirty or mid-rebase worktree, a dirty canonical clone, and a local ref with commits not on its origin stop the run instead of being overwritten. `--dry-run` prints the git commands without moving a ref.
 
+What each refusal means and how to clear it is in [docs/recipes/upgrade-pins.md](docs/recipes/upgrade-pins.md).
+
 ## Commands
 
 | Command | Action |
@@ -132,7 +134,7 @@ Both threads use the same profile but have separate project directories, so each
 
 ## Documentation
 
-The invariants, exact subprocess calls, and non-goals are in [docs/design.md](docs/design.md). How pot compares to monorepos, Compose, microVMs, remote dev environments, worktree apps, and plain scripts is in [docs/comparison.md](docs/comparison.md). How to measure a thread's cost, and the numbers from the demo stack, are in [docs/benchmark.md](docs/benchmark.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
+The invariants, exact subprocess calls, and non-goals are in [docs/design.md](docs/design.md). How to upgrade pins, and the fix for each refusal, is in [docs/recipes/upgrade-pins.md](docs/recipes/upgrade-pins.md). How pot compares to monorepos, Compose, microVMs, remote dev environments, worktree apps, and plain scripts is in [docs/comparison.md](docs/comparison.md). How to measure a thread's cost, and the numbers from the demo stack, are in [docs/benchmark.md](docs/benchmark.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
