@@ -5,6 +5,7 @@ kind: task
 spec: pot-update
 source_mr_iid: 14
 split_from_mr_iid: 14
+mr_iid: 15
 ---
 # `pot pull` moves the selected pins and replays the threads that use them
 
