@@ -68,7 +68,7 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
     checks.push(probe(
         "git",
         &exec::git_bin(),
-        "install git (needed to create canonical clones) or set POT_GIT",
+        "install git (needed to clone, fetch, and rebase) or set POT_GIT",
         runner,
     ));
     checks.push(probe("wt", &exec::wt_bin(), &exec::wt_hint(), runner));

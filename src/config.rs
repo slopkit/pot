@@ -356,6 +356,17 @@ pub enum ConfigError {
     SeedIsSelf {
         thread: String,
     },
+    RepoNotInProfile {
+        profile: String,
+        repo: String,
+        repos: Vec<String>,
+        manifest: PathBuf,
+    },
+    InvalidRef {
+        repo: String,
+        base_ref: String,
+    },
+    PullNeedsTerminal,
 }
 
 impl std::fmt::Display for ConfigError {
@@ -400,6 +411,24 @@ impl std::fmt::Display for ConfigError {
                 f,
                 "thread '{thread}' cannot be its own copy_ignored_from seed"
             ),
+            ConfigError::RepoNotInProfile {
+                profile,
+                repo,
+                repos,
+                manifest,
+            } => write!(
+                f,
+                "repo '{repo}' is not in profile '{profile}' (profile repos: {}); manifest: {}",
+                repos.join(", "),
+                manifest.display()
+            ),
+            ConfigError::InvalidRef { repo, base_ref } => write!(
+                f,
+                "repo '{repo}' has an invalid ref '{base_ref}'; a ref must not be empty, start with '-', or contain whitespace"
+            ),
+            ConfigError::PullNeedsTerminal => {
+                write!(f, "`pot pull` with no argument needs a terminal on stdin")
+            }
         }
     }
 }
@@ -427,6 +456,15 @@ impl ConfigError {
             }
             ConfigError::SeedIsSelf { .. } => {
                 Some("name a different thread, or drop copy_ignored_from for this run")
+            }
+            ConfigError::RepoNotInProfile { .. } => Some(
+                "pick one of the profile's repos, or add the repo to the profile in pot.toml",
+            ),
+            ConfigError::InvalidRef { .. } => Some(
+                "set the repo's `ref` to a branch name in pot.toml, or drop it to use [stack].default_branch",
+            ),
+            ConfigError::PullNeedsTerminal => {
+                Some("pass a profile, a profile and repo, or --all")
             }
         }
     }

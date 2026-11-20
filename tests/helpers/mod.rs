@@ -56,8 +56,36 @@ for a in "$@"; do
     processes) sub=processes; break ;;
     list|switch|remove|clone) sub="$a"; break ;;
     new) sub=twig; break ;;
+    rev-parse|status|rev-list|fetch|merge|rebase|checkout) sub="$a"; break ;;
   esac
 done
+
+# The repo a git call names through `-C <path>`, i.e. the basename.
+repo_of() {
+  prev=
+  for arg in "$@"; do
+    if [ "$prev" = "-C" ]; then basename "$arg"; return; fi
+    prev="$arg"
+  done
+}
+
+# One per-repo fixture from $GIT_FIXTURES_DIR, else the default.
+fixture() {
+  if [ -n "${GIT_FIXTURES_DIR:-}" ] && [ -f "$GIT_FIXTURES_DIR/$1.$2" ]; then
+    cat "$GIT_FIXTURES_DIR/$1.$2"
+  else
+    printf '%s' "$3"
+  fi
+}
+
+# One per-repo exit status from $GIT_FIXTURES_DIR, else 0.
+fixture_exit() {
+  if [ -n "${GIT_FIXTURES_DIR:-}" ] && [ -f "$GIT_FIXTURES_DIR/$1.$2" ]; then
+    cat "$GIT_FIXTURES_DIR/$1.$2"
+  else
+    printf '0'
+  fi
+}
 
 case "$sub" in
   processes)
@@ -106,6 +134,74 @@ case "$sub" in
     esac
     if [ -n "${SWITCH_OK_JSON:-}" ]; then cat "$SWITCH_OK_JSON"; fi
     exit 0
+    ;;
+  rev-parse)
+    mode=
+    name=
+    prev=
+    for arg in "$@"; do
+      case "$arg" in
+        --abbrev-ref) mode=head ;;
+        --git-path) mode=gitpath ;;
+      esac
+      if [ "$prev" = "--git-path" ]; then name="$arg"; fi
+      prev="$arg"
+    done
+    if [ "$mode" = gitpath ]; then
+      printf '.git/%s\n' "$name"
+      exit 0
+    fi
+    fixture "$(repo_of "$@")" head "main"
+    printf '\n'
+    exit 0
+    ;;
+  status)
+    path=
+    prev=
+    for arg in "$@"; do
+      if [ "$prev" = "-C" ]; then path="$arg"; fi
+      prev="$arg"
+    done
+    case "$path" in
+      */threads/*) fixture "$(basename "$path")" worktree-status "" ;;
+      *) fixture "$(basename "$path")" clone-status "" ;;
+    esac
+    exit 0
+    ;;
+  rev-list)
+    range=
+    for arg in "$@"; do range="$arg"; done
+    case "$range" in
+      origin/*) fixture "$(repo_of "$@")" ahead "0" ;;
+      *) fixture "$(repo_of "$@")" behind "0" ;;
+    esac
+    printf '\n'
+    exit 0
+    ;;
+  fetch|merge|checkout)
+    repo="$(repo_of "$@")"
+    code="$(fixture_exit "$repo" "$sub-exit")"
+    if [ "$code" != 0 ] && [ "$sub" != checkout ]; then
+      printf 'error: %s exploded\n' "$sub" >&2
+    fi
+    exit "$code"
+    ;;
+  rebase)
+    repo="$(repo_of "$@")"
+    code="$(fixture_exit "$repo" rebase-exit)"
+    if [ "$code" != 0 ]; then
+      printf 'error: rebase failed\n' >&2
+      if [ -f "${GIT_FIXTURES_DIR:-/dev/null}/$repo.rebase-leaves-state" ]; then
+        path=
+        prev=
+        for arg in "$@"; do
+          if [ "$prev" = "-C" ]; then path="$arg"; fi
+          prev="$arg"
+        done
+        mkdir -p "$path/.git/rebase-merge"
+      fi
+    fi
+    exit "$code"
     ;;
   *)
     if [ -n "${FIXTURE_JSON:-}" ]; then cat "$FIXTURE_JSON"; fi
@@ -243,6 +339,20 @@ exit 0
         dir
     }
 
+    /// Write per-repo git fixtures and return the directory to pass as
+    /// `GIT_FIXTURES_DIR`. A name is `<repo>.<fixture>`: `head`,
+    /// `clone-status`, `worktree-status`, `ahead`, `behind`, `fetch-exit`,
+    /// `merge-exit`, `checkout-exit`, `rebase-exit`, and
+    /// `rebase-leaves-state`.
+    pub fn git_fixtures(&self, files: &[(&str, &str, &str)]) -> PathBuf {
+        let dir = self.root().join("git");
+        fs::create_dir_all(&dir).expect("create git fixture dir");
+        for (repo, name, contents) in files {
+            fs::write(dir.join(format!("{repo}.{name}")), contents).expect("write git fixture");
+        }
+        dir
+    }
+
     /// The `pot` binary, pointed at this stack and these fakes.
     pub fn pot(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pot"));
@@ -270,7 +380,8 @@ exit 0
             .env_remove("SWITCH_OK_JSON")
             .env_remove("SWITCH_EXIT")
             .env_remove("PROCESSES_RUNNING")
-            .env_remove("SWITCH_FAIL_REPO");
+            .env_remove("SWITCH_FAIL_REPO")
+            .env_remove("GIT_FIXTURES_DIR");
         cmd
     }
 

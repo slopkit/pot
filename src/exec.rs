@@ -158,8 +158,8 @@ pub fn devenv_bin() -> String {
     std::env::var("POT_DEVENV").unwrap_or_else(|_| "devenv".to_string())
 }
 
-/// The git executable used only to create missing canonical clones: `POT_GIT`,
-/// else `git`.
+/// The git executable: cloning, fetching, fast-forwarding, and rebasing:
+/// `POT_GIT`, else `git`.
 pub fn git_bin() -> String {
     std::env::var("POT_GIT").unwrap_or_else(|_| "git".to_string())
 }
@@ -206,7 +206,7 @@ pub fn require_devenv() -> Result<()> {
 pub fn require_git() -> Result<()> {
     require(
         &git_bin(),
-        "install git (pot uses it to create missing canonical clones) or set POT_GIT",
+        "install git (pot uses it to clone, fetch, and rebase) or set POT_GIT",
     )
 }
 

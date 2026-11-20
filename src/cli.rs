@@ -113,6 +113,27 @@ pub enum Command {
         /// Profile declared in pot.toml
         profile: String,
     },
+    /// Move canonical refs to their origins and replay the threads that use
+    /// them
+    ///
+    /// Fetches each selected repo's `ref` and fast-forwards the canonical
+    /// clone to `origin/<ref>`, then rebases every thread worktree that lists a
+    /// selected repo onto it. Refuses dirty or mid-rebase worktrees, a dirty
+    /// canonical clone, a clone on another branch, and a local ref with
+    /// commits not on its origin. Uses git only; worktrunk is not needed.
+    Pull {
+        /// Profile declared in pot.toml. Default: open the picker
+        profile: Option<String>,
+        /// One repo the profile lists. Needs a profile
+        #[arg(requires = "profile", conflicts_with = "all")]
+        repo: Option<String>,
+        /// Every repo in the manifest, in repo-name order
+        #[arg(long, conflicts_with_all = ["profile", "repo"])]
+        all: bool,
+        /// Print the git commands without fetching, merging, or rebasing
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
     /// List profiles and threads
     Ls,
 }
