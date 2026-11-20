@@ -197,7 +197,7 @@ worktrunk, workmux, gwq, Conductor, Claude Squad, CCManager, cmux, Vibe Kanban, 
 
 This is the category pot lives in, and the comparison that matters most.
 
-worktrunk is the layer pot builds on: `wt switch --create`, `wt list`, `wt remove`, hooks, `hash_port`, and copy-on-write build caches on APFS, btrfs, and XFS. Everything pot does with worktrees, pot asks worktrunk to do.
+worktrunk is the layer pot builds on: `wt switch --create`, `wt list`, `wt remove`, hooks, `hash_port`, and copy-on-write build caches on APFS, btrfs, and XFS. Everything pot does with worktrees, pot asks worktrunk to do, apart from creation when `worktree_backend = "twig"` moves it to git-twig.
 
 Good:
 
