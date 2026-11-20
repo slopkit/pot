@@ -13,9 +13,10 @@ All notable changes to this project are documented here. The format follows [Kee
   `pot pull` with no argument opens a numbered checklist. It refuses a dirty
   canonical clone, a clone on another branch, a local ref with commits not on
   its origin, a running thread, a worktree already mid-rebase, and a dirty
-  worktree, instead of resetting or autostashing them; those states stop the
-  run before any ref moves. `--dry-run` prints the git commands and moves
-  nothing. `pull` uses git only, so it does not need worktrunk.
+  worktree, instead of resetting or autostashing them; the run stops at the
+  first such state and keeps the pins it already moved. `--dry-run` prints
+  the git commands and moves nothing. `pull` uses git only, so it does not
+  need worktrunk.
 
 - The cram artifact now carries git-twig 0.5.0 next to `pot`, devenv, and
   worktrunk, so `worktree_backend = "twig"` works from the released binary
