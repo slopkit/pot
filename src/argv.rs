@@ -152,3 +152,101 @@ pub fn test_argv(devenv: &str) -> Vec<String> {
 fn worktree_path_config(w: &Worktree) -> String {
     format!("worktree-path = \"{}\"", w.path.display())
 }
+
+/// `git -C <path> rev-parse --abbrev-ref HEAD`
+///
+/// Prints the checked-out branch, or `HEAD` when detached.
+pub fn git_head_argv(git: &str, path: &Path) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        path.display().to_string(),
+        "rev-parse".to_string(),
+        "--abbrev-ref".to_string(),
+        "HEAD".to_string(),
+    ]
+}
+
+/// `git -C <path> status --porcelain` — any output is local work.
+pub fn git_status_argv(git: &str, path: &Path) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        path.display().to_string(),
+        "status".to_string(),
+        "--porcelain".to_string(),
+    ]
+}
+
+/// `git -C <path> rev-parse --git-path <name>`
+///
+/// The printed path exists only when git has that file, so callers check the
+/// filesystem, not the exit status.
+pub fn git_path_argv(git: &str, path: &Path, name: &str) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        path.display().to_string(),
+        "rev-parse".to_string(),
+        "--git-path".to_string(),
+        name.to_string(),
+    ]
+}
+
+/// `git -C <clone> rev-list --count <range>`
+pub fn git_rev_list_count_argv(git: &str, clone: &Path, range: &str) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        clone.display().to_string(),
+        "rev-list".to_string(),
+        "--count".to_string(),
+        range.to_string(),
+    ]
+}
+
+/// `git -C <clone> fetch <remote> <ref>`
+pub fn git_fetch_argv(git: &str, clone: &Path, remote: &str, reference: &str) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        clone.display().to_string(),
+        "fetch".to_string(),
+        remote.to_string(),
+        reference.to_string(),
+    ]
+}
+
+/// `git -C <clone> merge --ff-only <target>`
+pub fn git_merge_ff_only_argv(git: &str, clone: &Path, target: &str) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        clone.display().to_string(),
+        "merge".to_string(),
+        "--ff-only".to_string(),
+        target.to_string(),
+    ]
+}
+
+/// `git -C <clone> checkout <ref>`
+pub fn git_checkout_argv(git: &str, clone: &Path, reference: &str) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        clone.display().to_string(),
+        "checkout".to_string(),
+        reference.to_string(),
+    ]
+}
+
+/// `git -C <worktree> rebase <onto>`
+pub fn git_rebase_argv(git: &str, worktree: &Path, onto: &str) -> Vec<String> {
+    vec![
+        git.to_string(),
+        "-C".to_string(),
+        worktree.display().to_string(),
+        "rebase".to_string(),
+        onto.to_string(),
+    ]
+}

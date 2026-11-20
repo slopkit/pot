@@ -18,7 +18,7 @@ and a thread.
 | worktrees, per-repo status, caches, cleanup | worktrunk (`wt switch`, `wt list`, `wt remove`, `wt step copy-ignored`); git-twig for creation when configured |
 | manifest, thread layout, override assembly | **pot** |
 
-pot writes no git plumbing and evaluates no Nix. It is a small, testable
+pot implements no git plumbing and evaluates no Nix. It is a small, testable
 orchestrator with two subprocess boundaries.
 
 ## Invariants
@@ -48,9 +48,12 @@ orchestrator with two subprocess boundaries.
    behaviour.
 8. **A missing canonical clone is a precondition pot can fix.** `up`, `ci`,
    and `clone` create `repos/<name>` with a plain `git clone <url> <path>`
-   when the checkout is absent. pot still writes no git plumbing. Worktrunk or
-   git-twig creates thread branches and worktrunk deletes them; pot does not
-   run `git branch`.
+   when the checkout is absent. Only `pull` moves a canonical ref, and only
+   forward: it fetches `origin/<ref>` and fast-forwards, so a clone with local
+   commits or local changes is refused, never reset. Worktrunk or git-twig
+   creates thread branches and worktrunk deletes them; pot does not run
+   `git branch`, and `pull` rebases the checked-out thread branch in place
+   with the same porcelain command a user would type.
 9. **Seeding is best effort.** When a profile names `copy_ignored_from`,
    `up` copies each repo's gitignored files from that thread into the new
    one before devenv starts, with `wt step copy-ignored`. A missing seed
@@ -107,6 +110,7 @@ pot down <profile> [--thread <t>]
 pot status [<thread>] [--json]
 pot clean <thread> [--dry-run] [--force]
 pot clone <profile> [--dry-run]
+pot pull [<profile> [<repo>]] [--all] [--dry-run]
 pot doctor [--json]
 pot ci <profile>
 pot ls
@@ -130,6 +134,28 @@ pot ls
   unless `--force`.
 - `clone` creates missing canonical checkouts from the manifest URLs. `up`
   and `ci` do the same automatically before they need the checkouts.
+- `pull` moves canonical refs and replays threads. With no argument it opens a
+  numbered checklist on the terminal: `ALL` and every repo start selected, one
+  input line toggles numbers, a blank line confirms, and EOF or an empty
+  confirmation prints `nothing selected` and exits 0. A non-terminal stdin is
+  exit 2 with a hint to pass a profile, a profile and repo, or `--all`. `<profile>` selects the
+  profile's repos in profile order, `<profile> <repo>` selects one of them
+  (exit 2 otherwise), and `--all` selects every manifest repo in repo-name
+  order, which is how the manifest map is already keyed. Threads follow the selected
+  repos: every thread whose profile lists a selected repo replays, including
+  threads of other profiles, and a repo the thread's profile no longer lists
+  is left alone. The read-only preflight refuses a running process manager, a
+  worktree already mid-rebase, a worktree on a detached HEAD, and a dirty
+  worktree in a selected repo before any ref moves; a missing worktree, or a
+  directory that is not a git worktree, is a warning and a per-repo skip. Phase 1
+  clones a missing canonical checkout, refuses a clone whose HEAD is not the
+  repo's `ref` (except a clone this run created, which is checked out), a
+  dirty clone, and a local ref with commits not on `origin/<ref>`, then runs
+  `fetch` and `merge --ff-only`. Only after every pin moved does phase 2 run
+  `rebase <ref>` in each qualifying worktree, stopping at the first conflict
+  with `--continue`/`--abort` hints. `--dry-run` prints the mutating commands
+  and runs only the read-only checks. A manifest `ref` that is empty, starts
+  with `-`, or contains whitespace is exit 2 before git runs.
 - `doctor` is read-only. It checks `pot.toml`, `git`, `wt`, `devenv` 2.4 or
   newer, `git-twig` when the backend is `twig`, profile directories, and
   canonical clones, then names the fixing command for each failure. `--json`
@@ -151,6 +177,26 @@ Git, once per repo whose `clone` path is missing:
 ```
 git clone <url> <clone>
 ```
+
+Git, `pull` only. Read-only checks first, then the ref moves:
+
+```
+git -C <clone> rev-parse --abbrev-ref HEAD
+git -C <clone> status --porcelain
+git -C <clone> rev-list --count origin/<ref>..<ref>
+git -C <clone> checkout <ref>                 # only a clone this run created
+git -C <clone> fetch origin <ref>
+git -C <clone> rev-list --count <ref>..origin/<ref>
+git -C <clone> merge --ff-only origin/<ref>
+git -C <worktree> rev-parse --git-path rebase-merge   # also rebase-apply
+git -C <worktree> status --porcelain
+git -C <worktree> rebase <ref>
+```
+
+`rev-parse --git-path` always prints a path; only the directory's existence
+means a rebase is in progress. `pull` never uses `reset --hard`, `--autostash`,
+or `git fetch origin <ref>:<ref>` (git refuses to update a checked-out
+branch), and it uses no worktrunk command, so it runs without `wt`.
 
 Worktrunk, one call per repo when the profile sets `copy_ignored_from`, after
 the worktrees exist and before devenv:

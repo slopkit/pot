@@ -75,6 +75,20 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        Command::Pull {
+            profile,
+            repo,
+            all,
+            dry_run,
+        } => pot::pull::pull(
+            &manifest()?,
+            profile.as_deref(),
+            repo.as_deref(),
+            all,
+            dry_run,
+            &progress,
+            &runner,
+        ),
         Command::Doctor { json } => pot::doctor::doctor(&manifest()?, json, &runner),
         Command::Ci { profile } => pot::ci::ci(&manifest()?, &profile, &progress, &runner, &exe),
         Command::Ls => pot::ls::ls(&manifest()?),

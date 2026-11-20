@@ -242,3 +242,52 @@ impl Item {
             .unwrap_or(0)
     }
 }
+
+/// Refuse to work on a thread whose per-thread devenv process manager is still
+/// running. `devenv processes list` exits 0 only while a manager answers.
+///
+/// The check is read-only and shared by `clean` and `pull`, so the two cannot
+/// drift on the skip rules: a thread with no profile marker, a marker naming a
+/// profile the manifest no longer declares, and a host without devenv all pass.
+/// `action` names the command in the hint: "before cleaning", "before pulling".
+pub fn ensure_not_running(
+    m: &Manifest,
+    thread: &str,
+    action: &str,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    let project_dir = m.root.join(".pot/threads").join(thread);
+    let marker = project_dir.join("profile");
+    let Ok(profile) = fs::read_to_string(&marker) else {
+        return Ok(());
+    };
+    let profile = profile.trim();
+    let Ok(resolved) = m.profile(profile) else {
+        return Ok(());
+    };
+    if !exec::program_exists(&exec::devenv_bin()) {
+        return Ok(());
+    }
+
+    progress.info(format!(
+        "thread {thread}: checking whether the stack is running"
+    ));
+    let cmd = Cmd::new(vec![
+        exec::devenv_bin(),
+        "--from".to_string(),
+        format!("path:{}", resolved.devenv_dir.display()),
+        "processes".to_string(),
+        "list".to_string(),
+    ])
+    .with_cwd(project_dir);
+    if let Ok(output) = runner.run(&cmd) {
+        if output.success() {
+            bail!(
+                "thread '{thread}' is still running; stop it with `pot down {profile} --thread {thread}` \
+                 before {action}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -36,7 +36,7 @@ pub fn clean(
     }
     thread::names(m, Some(thread))?;
     exec::require_wt()?;
-    ensure_not_running(m, thread, progress, runner)?;
+    thread::ensure_not_running(m, thread, "cleaning", progress, runner)?;
 
     let thread_dir = m.root.join("threads").join(thread);
     let project_dir = m.root.join(".pot/threads").join(thread);
@@ -158,49 +158,6 @@ pub fn clean(
         "thread {thread}: removed ({} worktree(s))",
         removed.len()
     ));
-    Ok(())
-}
-
-/// Refuse to delete a thread whose per-thread devenv process manager is still
-/// running. `devenv processes list` exits 0 only while a manager answers.
-fn ensure_not_running(
-    m: &Manifest,
-    thread: &str,
-    progress: &Progress,
-    runner: &dyn Runner,
-) -> Result<()> {
-    let project_dir = m.root.join(".pot/threads").join(thread);
-    let marker = project_dir.join("profile");
-    let Ok(profile) = fs::read_to_string(&marker) else {
-        return Ok(());
-    };
-    let profile = profile.trim();
-    let Ok(resolved) = m.profile(profile) else {
-        return Ok(());
-    };
-    if !exec::program_exists(&exec::devenv_bin()) {
-        return Ok(());
-    }
-
-    progress.info(format!(
-        "thread {thread}: checking whether the stack is running"
-    ));
-    let cmd = Cmd::new(vec![
-        exec::devenv_bin(),
-        "--from".to_string(),
-        format!("path:{}", resolved.devenv_dir.display()),
-        "processes".to_string(),
-        "list".to_string(),
-    ])
-    .with_cwd(project_dir);
-    if let Ok(output) = runner.run(&cmd) {
-        if output.success() {
-            bail!(
-                "thread '{thread}' is still running; stop it with `pot down {profile} --thread {thread}` \
-                 before cleaning"
-            );
-        }
-    }
     Ok(())
 }
 

@@ -69,7 +69,7 @@ Defaults:
 - `ref` is `[stack].default_branch`.
 - `devenv_dir` is `profiles/<profile>`.
 
-pot keeps a canonical clone of each repo at its `clone` path and creates thread worktrees from it. `pot up`, `pot ci`, and `pot clone` create a missing clone with `git clone <url> <path>`.
+pot keeps a canonical clone of each repo at its `clone` path and creates thread worktrees from it. `pot up`, `pot ci`, and `pot clone` create a missing clone with `git clone <url> <path>`. `pot pull` is the only command that moves a canonical ref: it fetches the repo's `ref` and fast-forwards the clone to `origin/<ref>`.
 
 `copy_ignored_from` names a thread whose gitignored files seed new threads of the profile. `pot up` copies them with `wt step copy-ignored` before devenv starts, so `node_modules`, build caches, and `.env` files arrive warm. Worktrunk reflinks where the filesystem supports it, so a multi-gigabyte copy can cost no extra disk. Start the seed thread once and keep it; a missing seed worktree is a warning, not an error.
 
@@ -93,6 +93,16 @@ Run `pot up chat --dry-run` to print the commands it would run without creating 
 
 From inside a thread, `pot status` and `pot down` use that thread by default. From the stack root, `pot status` reports every thread.
 
+To pick up upstream work, stop the stack, pull, and start it again:
+
+```console
+$ pot down chat
+$ pot pull chat
+$ pot up chat
+```
+
+`pot pull` without an argument opens a numbered checklist of the manifest's repos and needs a terminal on stdin (otherwise it exits 2: pass a profile, a profile and repo, or `--all`): every repo starts selected, one line toggles numbers, a blank line confirms. `pot pull <profile>` selects the profile's repos in profile order, `pot pull <profile> <repo>` selects one, and `pot pull --all` selects every repo in repo-name order. Every thread worktree that lists a selected repo is rebased onto the new base, so no thread is left on a mixed set of bases. A dirty or mid-rebase worktree, a dirty canonical clone, and a local ref with commits not on its origin stop the run instead of being overwritten. `--dry-run` prints the git commands without moving a ref.
+
 ## Commands
 
 | Command | Action |
@@ -102,6 +112,7 @@ From inside a thread, `pot status` and `pot down` use that thread by default. Fr
 | `pot status [<thread>] [--json]` | Print one row per repo: thread, repo, branch, state, ahead, path. `--json` emits an array with the same rows. |
 | `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its project directory. Refuses dirty worktrees, commits not on the default branch, and a running stack; `--force` overrides the first two. |
 | `pot clone <profile> [--dry-run]` | Create the profile's missing canonical clones. |
+| `pot pull [<profile> [<repo>]] [--all] [--dry-run]` | Fast-forward the selected canonical clones to `origin/<ref>`, then rebase every thread worktree that lists those repos. No argument opens the picker; `<profile>` uses profile order and `--all` uses repo-name order. Refuses dirty or mid-rebase worktrees, a dirty canonical clone, a clone on another branch, and a local ref with commits not on its origin. |
 | `pot doctor [--json]` | Check the host and stack layout. `--json` emits the report. |
 | `pot ci <profile>` | Run `devenv test` in the profile directory against canonical refs, with no thread overrides. |
 | `pot ls` | List profiles and threads. |

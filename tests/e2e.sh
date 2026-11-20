@@ -341,6 +341,142 @@ fi
 ok "down kept the worktrees and stopped serving"
 [ -d "$E2E_DIR/threads/e2e/a" ] || die "pot down removed threads/e2e/a"
 
+# --- pull ------------------------------------------------------------------
+
+# The canonical clones carry no git identity of their own; the commits below
+# land in thread worktrees and in the local origins.
+export GIT_AUTHOR_NAME="pot e2e" GIT_AUTHOR_EMAIL=e2e@example.invalid
+export GIT_COMMITTER_NAME="pot e2e" GIT_COMMITTER_EMAIL=e2e@example.invalid
+
+# Advance one origin: the pull has upstream work to pick up.
+advance_origin() { # advance_origin <repo> <marker> <message>
+  printf '%s\n' "$2" >>"$E2E_DIR/src/$1/upstream.txt"
+  git -C "$E2E_DIR/src/$1" add upstream.txt
+  git -C "$E2E_DIR/src/$1" commit -qm "$3"
+}
+
+# The sed edit is the thread's own work. Commit it so the preflight is clean,
+# and so the commit proves the replay keeps thread commits.
+run "committed the thread's devenv.nix edit on stack/e2e" \
+  git -C "$E2E_DIR/threads/e2e/a" commit -qam "thread marker"
+
+advance_origin a "advance a" "advance origin a"
+advance_origin b "advance b" "advance origin b"
+
+run "pot pull chat moved both pins and replayed the thread" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat
+pull_out="$LAST_OUT"
+assert_contains "pull fetched repo a" "$pull_out" "repo a: fetching origin main"
+assert_contains "pull replayed repo a" "$pull_out" "thread e2e repo a"
+assert_contains "pull replayed repo b" "$pull_out" "thread e2e repo b"
+assert_contains "pull summarized the pins" "$pull_out" "2 pins updated, 0 already current, 1 threads replayed"
+
+for repo in a b; do
+  [ "$(git -C "$E2E_DIR/repos/$repo" rev-parse main)" = \
+    "$(git -C "$E2E_DIR/src/$repo" rev-parse main)" ] ||
+    die "repos/$repo main did not reach its origin"
+  ok "repos/$repo main equals origin/$repo main"
+done
+
+thread_log="$(git -C "$E2E_DIR/threads/e2e/a" log --format=%s stack/e2e)"
+assert_contains "the replayed thread keeps the upstream commit" "$thread_log" "advance origin a"
+assert_contains "the replayed thread keeps its own commit" "$thread_log" "thread marker"
+[ "$(git -C "$E2E_DIR/threads/e2e/a" rev-list --count stack/e2e..main)" = "0" ] ||
+  die "stack/e2e is behind main after the pull"
+ok "stack/e2e is behind main by 0 commits"
+
+run "pot status reports the pulled thread clean" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" status e2e
+row_a="$(printf '%s\n' "$LAST_OUT" | awk '$2 == "a"')"
+assert_contains "status row a is clean after the pull" "$row_a" " clean "
+
+# --- pull one repo ---------------------------------------------------------
+
+advance_origin a "advance a again" "advance origin a again"
+b_before="$(git -C "$E2E_DIR/repos/b" rev-parse main)"
+
+run "pot pull chat a moved only repo a" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+pull_out="$LAST_OUT"
+assert_contains "the one-repo pull fetched a" "$pull_out" "repo a: fetching origin main"
+case "$pull_out" in
+  *"repo b: fetching"*) die "pot pull chat a fetched repo b: $pull_out" ;;
+esac
+ok "pot pull chat a left repo b alone"
+[ "$(git -C "$E2E_DIR/repos/a" rev-parse main)" = \
+  "$(git -C "$E2E_DIR/src/a" rev-parse main)" ] ||
+  die "repos/a main did not reach its origin"
+[ "$(git -C "$E2E_DIR/repos/b" rev-parse main)" = "$b_before" ] ||
+  die "repos/b main moved on a one-repo pull"
+ok "only repo a moved"
+
+# --- a rebase conflict -----------------------------------------------------
+
+sed -i "s/POT-E2E-MARKER-a-canonical/POT-E2E-MARKER-a-upstream/" \
+  "$E2E_DIR/src/a/devenv.nix"
+git -C "$E2E_DIR/src/a" commit -qam "conflict with the thread marker"
+
+run_fails "pot pull named a conflicting rebase" 1 \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+assert_contains "the conflict names repo a" "$LAST_OUT" "repo a"
+assert_contains "the conflict explains how to continue" "$LAST_OUT" "rebase --continue"
+
+# A linked worktree keeps its rebase state in the main clone's
+# .git/worktrees/<name>, so ask git for the path rather than assuming it.
+rebase_dir="$(git -C "$E2E_DIR/threads/e2e/a" rev-parse --git-path rebase-merge)"
+case "$rebase_dir" in
+  /*) ;;
+  *) rebase_dir="$E2E_DIR/threads/e2e/a/$rebase_dir" ;;
+esac
+[ -d "$rebase_dir" ] || die "the conflicted worktree is not mid-rebase ($rebase_dir)"
+ok "the conflicted worktree is mid-rebase"
+
+run "git rebase --abort restored the worktree" \
+  git -C "$E2E_DIR/threads/e2e/a" rebase --abort
+[ ! -d "$rebase_dir" ] || die "the abort left the rebase in progress"
+ok "rebase --abort left a clean worktree"
+
+# Undo the conflicting upstream change, so the thread's marker commit applies
+# cleanly on the retry; the throwaway stack does not need the conflict kept.
+run "reverted the conflicting upstream change" \
+  git -C "$E2E_DIR/src/a" revert --no-edit HEAD
+
+# --- dirty state -----------------------------------------------------------
+
+# A dirty unselected worktree does not block: b is dirty, a is selected.
+echo dirty >"$E2E_DIR/threads/e2e/b/untracked.txt"
+advance_origin a "advance a past the conflict" "advance origin a past the conflict"
+run "a dirty repo b does not block pot pull chat a" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+
+# A dirty selected worktree stops the run before the canonical ref moves.
+echo dirty >"$E2E_DIR/threads/e2e/a/untracked.txt"
+advance_origin a "advance a again after the conflict" "advance origin a after the conflict"
+a_before="$(git -C "$E2E_DIR/repos/a" rev-parse main)"
+run_fails "pot pull refused the dirty a worktree" 1 \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+assert_contains "the refusal names repo a" "$LAST_OUT" "dirty worktrees in selected repos: a"
+[ "$(git -C "$E2E_DIR/repos/a" rev-parse main)" = "$a_before" ] ||
+  die "a dirty worktree let the canonical a ref move"
+ok "the dirty refusal left the canonical a ref where it was"
+rm -f "$E2E_DIR/threads/e2e/a/untracked.txt"
+
+# --- dry run ---------------------------------------------------------------
+
+advance_origin a "advance a for the dry run" "advance origin a for the dry run"
+a_before="$(git -C "$E2E_DIR/repos/a" rev-parse main)"
+thread_before="$(git -C "$E2E_DIR/threads/e2e/a" rev-parse stack/e2e)"
+
+run "pot pull chat a --dry-run printed the commands" \
+  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a --dry-run
+assert_contains "the dry run printed the fetch" "$LAST_OUT" "fetch origin main"
+assert_contains "the dry run printed the rebase" "$LAST_OUT" "rebase main"
+[ "$(git -C "$E2E_DIR/repos/a" rev-parse main)" = "$a_before" ] ||
+  die "the dry run moved the canonical a ref"
+[ "$(git -C "$E2E_DIR/threads/e2e/a" rev-parse stack/e2e)" = "$thread_before" ] ||
+  die "the dry run moved the thread branch"
+ok "the dry run moved no ref"
+
 # --- clean -----------------------------------------------------------------
 
 echo dirty >"$E2E_DIR/threads/e2e/a/untracked.txt"
