@@ -66,6 +66,19 @@ The released artifact is now self-contained apart from `git` and Nix.
 - `pot status` prints a `THREAD` column and adds `thread` to every `--json`
   row. With no argument, it reports the thread containing the current
   directory, or every thread from the stack root.
+- `pot doctor`, a read-only host and stack check. It reports `pot.toml`,
+  `git`, `wt`, `devenv`, nix, flakes, profile directories, and canonical
+  clones, and names the command that fixes each failure. `--json` prints the
+  same report.
+- `pot clone <profile>`, which creates missing `repos/<name>` checkouts with
+  `git clone <url> <path>`. `--dry-run` prints the git commands.
+- `pot up` and `pot ci` create a missing canonical clone before they need it,
+  so a fresh stack needs one command.
+- Progress on stderr while pot works: a phase line and spinner on a terminal;
+  through a pipe, one line per action, the exact command, and a
+  `pot: still running (15s)` heartbeat during a long child. `--quiet` or
+  `POT_QUIET=1` silences it, `POT_NO_TUI=1` keeps the plain log on a terminal,
+  and a piped devenv child gets `DEVENV_TUI=false` when you did not set it.
 - `pot up` refuses a missing profile directory or `devenv.nix` before writing
   any worktree.
 - `pot clean` refuses a thread whose devenv process manager is still running,
@@ -83,7 +96,9 @@ The released artifact is now self-contained apart from `git` and Nix.
   from the thread project directory instead of running in the profile
   directory.
 - `pot down` runs `devenv --from path:<profile> down` in the thread project
-  directory. `--thread` now selects a thread instead of being ignored.
+  directory. `--thread` now selects a thread instead of being ignored, and
+  without it pot stops the thread containing the current directory, then
+  falls back to the profile name.
 - `pot status --json` rows include `thread`. This changes the JSON shape.
 - Worktree paths passed to worktrunk are literal, not `{{ repo }}`
   templates. A `clone` path whose directory name differs from the manifest
