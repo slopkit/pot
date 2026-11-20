@@ -148,6 +148,11 @@ pub fn wt_bin() -> String {
     std::env::var("POT_WT").unwrap_or_else(|_| "wt".to_string())
 }
 
+/// The git-twig executable: `POT_TWIG`, else `git-twig`.
+pub fn twig_bin() -> String {
+    std::env::var("POT_TWIG").unwrap_or_else(|_| "git-twig".to_string())
+}
+
 /// The devenv executable: `POT_DEVENV`, else `devenv`.
 pub fn devenv_bin() -> String {
     std::env::var("POT_DEVENV").unwrap_or_else(|_| "devenv".to_string())
@@ -159,8 +164,8 @@ pub fn git_bin() -> String {
     std::env::var("POT_GIT").unwrap_or_else(|_| "git".to_string())
 }
 
-/// True when pot runs from a cram artifact, which bundles devenv and
-/// worktrunk. A missing bundled tool then points at the artifact, not at a
+/// True when pot runs from a cram artifact, which bundles devenv, worktrunk,
+/// and git-twig. A missing bundled tool then points at the artifact, not at a
 /// package manager.
 pub fn cram_artifact() -> bool {
     std::env::var_os("CRAM_SELF").is_some()
@@ -190,6 +195,10 @@ pub fn require_wt() -> Result<()> {
     require(&wt_bin(), &wt_hint())
 }
 
+pub fn require_twig() -> Result<()> {
+    require(&twig_bin(), &twig_hint())
+}
+
 pub fn require_devenv() -> Result<()> {
     require(&devenv_bin(), &devenv_hint())
 }
@@ -209,6 +218,17 @@ pub fn wt_hint() -> String {
             .to_string()
     } else {
         "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT".to_string()
+    }
+}
+
+/// The fixing command for a missing `git-twig`.
+pub fn twig_hint() -> String {
+    if cram_artifact() {
+        "the pot artifact bundles git-twig but `git-twig` is not on the PATH it \
+         built; reinstall the artifact or set POT_TWIG"
+            .to_string()
+    } else {
+        "install git-twig (e.g. `cargo install git-twig --locked`) or set POT_TWIG".to_string()
     }
 }
 

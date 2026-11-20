@@ -55,7 +55,43 @@
           }
         );
 
-        # `cram build` packs this directory tree: the static pot, plus the two
+        # git-twig is not in nixpkgs at this revision. It is a small workspace
+        # with one binary, built from the tagged source so the artifact can
+        # carry the optional worktree backend.
+        git-twig = pkgs.rustPlatform.buildRustPackage {
+          pname = "git-twig";
+          version = "0.5.0";
+          src = pkgs.fetchFromGitHub {
+            owner = "leostera";
+            repo = "git-twig";
+            rev = "v0.5.0";
+            hash = "sha256-vEa6tAzI0yomBed344nhcczYMM0NM3dhaWmpc3tKDEk=";
+          };
+          cargoHash = "sha256-PBi8+tOwNV7w2L8grYAmEk8sg497pzd8MH3c6WmmSZo=";
+          cargoBuildFlags = [
+            "-p"
+            "git-twig"
+          ];
+          nativeCheckInputs = [ pkgs.git ];
+          # The Nix sandbox denies the setgid/setuid syscalls this test makes.
+          checkFlags = [
+            "--skip"
+            "destination_setgid_directories_match_git"
+          ];
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 target/*/release/git-twig $out/bin/git-twig
+            runHook postInstall
+          '';
+          meta = {
+            description = "Git worktrees using native copy-on-write files";
+            homepage = "https://github.com/leostera/git-twig";
+            license = pkgs.lib.licenses.mit;
+            mainProgram = "git-twig";
+          };
+        };
+
+        # `cram build` packs this directory tree: the static pot, plus the three
         # tools pot executes. A host needs git; the artifact carries the rest.
         # One `bin` directory keeps every binary on the PATH cram builds for the
         # app.
@@ -66,9 +102,10 @@
             potStatic
             pkgs.devenv
             pkgs.worktrunk
+            git-twig
           ];
           meta = {
-            description = "pot, devenv, and worktrunk in one self-extracting binary";
+            description = "pot, devenv, worktrunk, and git-twig in one self-extracting binary";
             mainProgram = "pot";
           };
         };
@@ -87,6 +124,7 @@
             rustfmt
             clippy
             worktrunk
+            git-twig
             curl
             jq
             git

@@ -714,3 +714,239 @@ fn a_thread_name_with_a_quote_is_a_usage_error() {
     assert!(stderr.contains("invalid thread 'bad\"name'"), "{stderr}");
     assert!(stack.calls().is_empty(), "up ran a subprocess");
 }
+
+const SEED_MANIFEST: &str = r#"
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[repos.ui]
+url = "git@example.com:ui.git"
+
+[profiles.chat]
+repos = ["rig", "ui"]
+devenv_dir = "profiles/chat"
+copy_ignored_from = "cache"
+"#;
+
+/// One `wt list` fixture per repo. With `with_path`, each lists the seed
+/// thread's worktree so pot can read its branch.
+fn seed_fixtures(stack: &Stack, with_path: bool) -> std::path::PathBuf {
+    let fixtures: Vec<(&str, String)> = ["rig", "ui"]
+        .iter()
+        .map(|repo| {
+            let item = if with_path {
+                let path = stack
+                    .root()
+                    .join("threads/cache")
+                    .join(repo)
+                    .display()
+                    .to_string();
+                format!(r#"{{"branch":"stack/cache","path":"{path}"}}"#)
+            } else {
+                r#"{"branch":"stack/cache"}"#.to_string()
+            };
+            (
+                *repo,
+                format!(
+                    r#"{{"schema":2,"items":[{{"branch":"main"}},{item},{{"branch":"stack/t1"}}]}}"#
+                ),
+            )
+        })
+        .collect();
+    stack.list_fixtures(&fixtures)
+}
+
+fn is_copy(call: &helpers::Call) -> bool {
+    call.argv.iter().any(|arg| arg == "copy-ignored")
+}
+
+#[test]
+fn seed_copies_gitignored_files_from_the_named_thread() {
+    let stack = Stack::with_manifest(SEED_MANIFEST);
+    let fixtures = seed_fixtures(&stack, true);
+
+    let out = stack
+        .pot(&["up", "chat", "--thread", "t1"])
+        .env("LIST_JSON_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let calls = stack.calls();
+    let copies: Vec<&helpers::Call> = calls.iter().filter(|call| is_copy(call)).collect();
+    assert_eq!(copies.len(), 2, "one copy per repo: {:?}", calls);
+    for call in &copies {
+        assert_eq!(
+            call.argv[call.argv.len() - 6..],
+            [
+                "step".to_string(),
+                "copy-ignored".to_string(),
+                "--from".to_string(),
+                "stack/cache".to_string(),
+                "--to".to_string(),
+                "stack/t1".to_string(),
+            ],
+            "argv: {:?}",
+            call.argv
+        );
+        assert_eq!(call.worktrunk_config, stack.config_path());
+    }
+
+    let devenv = calls
+        .iter()
+        .position(|call| call.argv[0].ends_with("fake-devenv"))
+        .expect("devenv ran");
+    let last_copy = calls.iter().rposition(is_copy).expect("copy ran");
+    assert!(last_copy < devenv, "copy must run before devenv: {calls:?}");
+}
+
+#[test]
+fn no_seed_means_no_copy() {
+    let stack = Stack::new();
+    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    assert!(
+        !stack.calls().iter().any(is_copy),
+        "a profile without copy_ignored_from must not copy: {:?}",
+        stack.calls()
+    );
+}
+
+#[test]
+fn a_missing_seed_worktree_is_a_warning_not_a_failure() {
+    let stack = Stack::with_manifest(SEED_MANIFEST);
+    let fixtures = seed_fixtures(&stack, false);
+
+    let out = stack
+        .pot(&["up", "chat", "--thread", "t1"])
+        .env("LIST_JSON_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    assert!(!stack.calls().iter().any(is_copy), "nothing to copy");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("has no worktree"), "stderr:\n{stderr}");
+}
+
+#[test]
+fn dry_run_prints_the_seed_copy() {
+    let stack = Stack::with_manifest(SEED_MANIFEST);
+    let fixtures = seed_fixtures(&stack, true);
+
+    let out = stack
+        .pot(&["up", "chat", "--thread", "t1", "--dry-run"])
+        .env("LIST_JSON_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("copy-ignored --from stack/cache --to stack/t1"),
+        "stdout:\n{stdout}"
+    );
+    assert!(!stack.calls().iter().any(is_copy), "dry run must not copy");
+}
+
+const TWIG_MANIFEST: &str = r#"
+[stack]
+default_branch = "main"
+worktree_backend = "twig"
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[repos.ui]
+url = "git@example.com:ui.git"
+
+[profiles.chat]
+repos = ["rig", "ui"]
+devenv_dir = "profiles/chat"
+"#;
+
+fn is_twig(call: &helpers::Call) -> bool {
+    call.argv[0].ends_with("fake-twig")
+}
+
+#[test]
+fn twig_backend_creates_worktrees_without_a_worktrunk_switch() {
+    let stack = Stack::with_manifest(TWIG_MANIFEST);
+    let root = stack.root();
+
+    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let calls = stack.calls();
+    let twigs: Vec<&helpers::Call> = calls.iter().filter(|call| is_twig(call)).collect();
+    assert_eq!(twigs.len(), 2, "one twig call per repo: {calls:?}");
+    for repo in ["rig", "ui"] {
+        let path = root.join("threads/chat").join(repo);
+        let call = twigs
+            .iter()
+            .find(|call| call.argv.contains(&path.display().to_string()))
+            .unwrap_or_else(|| panic!("no twig call for {repo}: {calls:?}"));
+        assert_eq!(
+            call.argv[call.argv.len() - 5..],
+            [
+                "new".to_string(),
+                "-b".to_string(),
+                "stack/chat".to_string(),
+                path.display().to_string(),
+                "main".to_string(),
+            ]
+        );
+        assert!(path.is_dir(), "{} was not created", path.display());
+    }
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.argv.iter().any(|arg| arg == "switch")),
+        "twig backend must not call `wt switch`: {calls:?}"
+    );
+}
+
+#[test]
+fn twig_backend_dry_run_prints_the_twig_command() {
+    let stack = Stack::with_manifest(TWIG_MANIFEST);
+
+    let out = stack
+        .pot(&["up", "chat", "--dry-run"])
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("new -b stack/chat"), "stdout:\n{stdout}");
+    assert!(
+        !stack.calls().iter().any(is_twig),
+        "dry run must not create worktrees"
+    );
+}
+
+#[test]
+fn twig_backend_leaves_an_existing_worktree_alone() {
+    let stack = Stack::with_manifest(TWIG_MANIFEST);
+    stack.thread("chat", &["rig", "ui"]);
+    let list = stack.write(
+        "branches.json",
+        r#"{"schema":2,"items":[{"branch":"stack/chat"}]}"#,
+    );
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .env("LIST_JSON", &list)
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "status: {:?}", out.status);
+    assert!(
+        !stack.calls().iter().any(is_twig),
+        "a resumed twig thread must not call twig: {:?}",
+        stack.calls()
+    );
+}

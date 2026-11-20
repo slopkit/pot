@@ -37,6 +37,7 @@ const SCRIPT: &str = r#"#!/bin/sh
 if [ "${1:-}" = "--version" ]; then
   case "$(basename "$0")" in
     *devenv*) printf '%s\n' "${DEVENV_VERSION:-devenv 2.4.0 (x86_64-linux)}" ;;
+    *twig*)   printf '%s\n' "${TWIG_VERSION:-git-twig 0.5.0}" ;;
     *git*)    printf '%s\n' "${GIT_VERSION:-git version 2.50.0}" ;;
     *)        printf '%s\n' "${WT_VERSION:-wt 0.81.0}" ;;
   esac
@@ -54,6 +55,7 @@ for a in "$@"; do
   case "$a" in
     processes) sub=processes; break ;;
     list|switch|remove|clone) sub="$a"; break ;;
+    new) sub=twig; break ;;
   esac
 done
 
@@ -70,6 +72,12 @@ case "$sub" in
     target=
     for a in "$@"; do target="$a"; done
     mkdir -p "$target/.git"
+    exit 0
+    ;;
+  twig)
+    # `new -b <branch> <path> <base>` or `new <path> <branch>`.
+    if [ "${2:-}" = "-b" ]; then path=$4; else path=$3; fi
+    mkdir -p "$path"
     exit 0
     ;;
   list)
@@ -121,6 +129,7 @@ pub struct Stack {
     pub wt: PathBuf,
     pub devenv: PathBuf,
     pub git: PathBuf,
+    pub twig: PathBuf,
 }
 
 impl Stack {
@@ -146,6 +155,7 @@ impl Stack {
         let wt = write_script(dir.path(), "fake-wt");
         let devenv = write_script(dir.path(), "fake-devenv");
         let git = write_script(dir.path(), "fake-git");
+        let twig = write_script(dir.path(), "fake-twig");
         let log = dir.path().join("argv.log");
         Stack {
             dir,
@@ -153,6 +163,7 @@ impl Stack {
             wt,
             devenv,
             git,
+            twig,
         }
     }
 
@@ -240,12 +251,14 @@ exit 0
             .env("POT_WT", &self.wt)
             .env("POT_DEVENV", &self.devenv)
             .env("POT_GIT", &self.git)
+            .env("POT_TWIG", &self.twig)
             .env("ARGV_LOG", &self.log)
             .env_remove("POT_ROOT")
             .env_remove("POT_QUIET")
             .env_remove("POT_NO_TUI")
             .env_remove("DEVENV_VERSION")
             .env_remove("WT_VERSION")
+            .env_remove("TWIG_VERSION")
             .env_remove("GIT_VERSION")
             .env_remove("WORKTRUNK_CONFIG_PATH")
             .env_remove("FIXTURE_JSON")

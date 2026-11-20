@@ -11,9 +11,9 @@ pot owns the stack manifest and the thread layout. It calls `devenv` for environ
 ## Requirements
 
 - `git`
-- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs worktrunk (`wt`) and devenv 2.4 or newer on `PATH`.
+- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs worktrunk (`wt`), devenv 2.4 or newer, and, for the twig backend, git-twig on `PATH`.
 
-The released `pot` artifact is a cram binary that carries `pot`, devenv 2.4 or newer, and worktrunk. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
+The released `pot` artifact is a cram binary that carries `pot`, devenv 2.4 or newer, worktrunk, and git-twig. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
 
 devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
 
@@ -41,6 +41,7 @@ Create `pot.toml` at the stack root:
 ```toml
 [stack]
 default_branch = "main"
+worktree_backend = "worktrunk"   # or "twig"; optional
 
 [repos.api]
 url = "git@example.com:api.git"
@@ -51,17 +52,23 @@ url = "git@example.com:web.git"
 [profiles.chat]
 repos = ["api", "web"]
 devenv_dir = "profiles/chat"
+copy_ignored_from = "cache"   # optional
 ```
 
 `profiles/chat` holds the profile's `devenv.nix` and `devenv.yaml`. `pot up` refuses to write worktrees when the directory or `devenv.nix` is missing.
 
 Defaults:
 
+- `worktree_backend` is `worktrunk`; set it to `twig` to create worktrees with
+  copy-on-write from a nearby checkout. Worktrunk still lists, reports, and
+  removes them, so `status` and `clean` do not change.
 - `clone` is `repos/<name>`, relative to the stack root.
 - `ref` is `[stack].default_branch`.
 - `devenv_dir` is `profiles/<profile>`.
 
 pot keeps a canonical clone of each repo at its `clone` path and creates thread worktrees from it. `pot up`, `pot ci`, and `pot clone` create a missing clone with `git clone <url> <path>`.
+
+`copy_ignored_from` names a thread whose gitignored files seed new threads of the profile. `pot up` copies them with `wt step copy-ignored` before devenv starts, so `node_modules`, build caches, and `.env` files arrive warm. Worktrunk reflinks where the filesystem supports it, so a multi-gigabyte copy can cost no extra disk. Start the seed thread once and keep it; a missing seed worktree is a warning, not an error.
 
 pot finds `pot.toml` by walking up from the current directory. Set `POT_ROOT` to name the stack root explicitly.
 
@@ -87,7 +94,7 @@ From inside a thread, `pot status` and `pot down` use that thread by default. Fr
 
 | Command | Action |
 | --- | --- |
-| `pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]` | Clone missing repos, create or reuse the thread's worktrees, and start devenv. |
+| `pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]` | Clone missing repos, create or reuse the thread's worktrees, seed them from `copy_ignored_from` when set, and start devenv. |
 | `pot down <profile> [--thread <t>]` | Stop the thread's devenv process manager and keep its worktrees. |
 | `pot status [<thread>] [--json]` | Print one row per repo: thread, repo, branch, state, ahead, path. `--json` emits an array with the same rows. |
 | `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its project directory. Refuses dirty worktrees, commits not on the default branch, and a running stack; `--force` overrides the first two. |
@@ -111,7 +118,7 @@ Both threads use the same profile but have separate project directories, so each
 
 ## Documentation
 
-The invariants, exact subprocess calls, and non-goals are in [docs/design.md](docs/design.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
+The invariants, exact subprocess calls, and non-goals are in [docs/design.md](docs/design.md). How pot compares to monorepos, Compose, microVMs, remote dev environments, worktree apps, and plain scripts is in [docs/comparison.md](docs/comparison.md). How to measure a thread's cost, and the numbers from the demo stack, are in [docs/benchmark.md](docs/benchmark.md). Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

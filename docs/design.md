@@ -15,7 +15,7 @@ and a thread.
 | Layer | Owner |
 |---|---|
 | repo set, refs, ports, locks, processes | devenv (`inputs`, `imports`, `-o`, `devenv.lock`) |
-| worktrees, per-repo status, caches, cleanup | worktrunk (`wt switch`, `wt list`, `wt remove`) |
+| worktrees, per-repo status, caches, cleanup | worktrunk (`wt switch`, `wt list`, `wt remove`, `wt step copy-ignored`); git-twig for creation when configured |
 | manifest, thread layout, override assembly | **pot** |
 
 pot writes no git plumbing and evaluates no Nix. It is a small, testable
@@ -50,6 +50,12 @@ orchestrator with two subprocess boundaries.
    and `clone` create `repos/<name>` with a plain `git clone <url> <path>`
    when the checkout is absent. pot still writes no git plumbing. Worktrunk
    creates and deletes thread branches; pot does not run `git branch`.
+9. **Seeding is best effort.** When a profile names `copy_ignored_from`,
+   `up` copies each repo's gitignored files from that thread into the new
+   one before devenv starts, with `wt step copy-ignored`. A missing seed
+   worktree or a failed copy is a warning: the thread still starts, cold.
+   pot never seeds from itself, and it reads the seed's branch from
+   worktrunk rather than assuming `stack/<seed>`.
 
 ## Manifest
 
@@ -58,6 +64,7 @@ orchestrator with two subprocess boundaries.
 ```toml
 [stack]
 default_branch = "main"
+worktree_backend = "twig"  # optional; default "worktrunk"
 
 [repos.api]
 url = "git@example.com:api.git"
@@ -71,11 +78,17 @@ clone = "repos/web"
 [profiles.chat]
 repos = ["api", "web"]
 devenv_dir = "profiles/chat"  # directory holding devenv.nix + devenv.yaml
+copy_ignored_from = "cache"   # optional: seed new threads from thread "cache"
 ```
 
 - `clone` defaults to `repos/<name>`.
 - `ref` defaults to `[stack].default_branch`.
 - A profile's `devenv_dir` defaults to `profiles/<profile>`.
+- `worktree_backend` is `worktrunk` (default) or `twig`. Twig creates the
+  worktree from a nearby checkout with CoW; worktrunk still lists, reports, and
+  removes it, so `status`, `clean`, and the branch checks do not change.
+- `copy_ignored_from` is optional and names a thread. It must be a plain
+  name, and a thread may not seed itself.
 - Repo and profile names use letters, digits, `.`, `_`, and `-`, and do not
   start with a dot.
 - `clone` and `devenv_dir` are relative to the root and may not contain `..`.
@@ -98,9 +111,10 @@ pot ls
 ```
 
 - `up` materializes the thread (worktree per repo), creates its project
-  directory, then execs devenv there. `--dry-run` prints the plan (worktree
-  paths, branch, and the `-o` arguments) without touching anything except a
-  read-only `wt list`.
+  directory, optionally seeds it from `copy_ignored_from`, then execs devenv
+  there. `--dry-run` prints the plan (worktree paths, branch, the copy
+  commands, and the `-o` arguments) without touching anything except
+  read-only `wt list` calls.
 - `down` runs `devenv --from path:<profile> down` in the thread's project
   directory; worktrees stay. The default thread is the profile name.
 - `status` prints one row per repo: thread, repo, branch, dirty, ahead, path.
@@ -131,6 +145,28 @@ Git, once per repo whose `clone` path is missing:
 ```
 git clone <url> <clone>
 ```
+
+Worktrunk, one call per repo when the profile sets `copy_ignored_from`, after
+the worktrees exist and before devenv:
+
+```
+wt -C <clone> step copy-ignored --from <seed-branch> --to <thread-branch>
+```
+
+The seed's branch is read from `wt list --format=json` by matching the
+worktree path `<root>/threads/<seed>/<repo>`, because a thread can be created
+with `--branch`. Both ends are named, so the call never depends on worktrunk's
+"current worktree" default. Copy failures are warnings, not failures.
+
+With `worktree_backend = "twig"`, creation is one call per repo, from `clone`:
+
+```
+git-twig new -b <branch> <worktree> <base>   # new branch
+git-twig new <worktree> <branch>             # existing branch
+```
+
+`POT_TWIG` overrides the executable. A missing path after a successful twig run
+is a failure. All other worktree commands stay worktrunk's.
 
 Worktrunk, one call per repo, from `clone`:
 

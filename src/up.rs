@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::argv;
 use crate::clone;
-use crate::config::{ConfigError, Manifest};
+use crate::config::{ConfigError, Manifest, WorktreeBackend};
 use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::plan::{self, ThreadPlan, Worktree};
 use crate::progress::Progress;
@@ -18,7 +18,8 @@ use crate::wt;
 /// Materialize every worktree of the thread, then exec `devenv … up`.
 ///
 /// A dry run still asks worktrunk which branches exist, so the printed switch
-/// line is the one the real run would use; it spawns nothing else. Missing
+/// line is the one the real run would use; it spawns nothing else except the
+/// read-only worktree listing that resolves a configured seed thread. Missing
 /// canonical clones are reported (and created on a real run) before worktrunk
 /// is asked to branch from them.
 #[allow(clippy::too_many_arguments)]
@@ -35,19 +36,25 @@ pub fn up(
 ) -> Result<()> {
     let plan = plan::thread_plan(m, profile, thread, branch, base)?;
     let wt = exec::wt_bin();
+    let twig = exec::twig_bin();
+    let backend = m.stack.worktree_backend;
     let devenv = exec::devenv_bin();
     let config = m.root.join(".pot/worktrunk.toml");
     let mut materialized: Vec<&Worktree> = Vec::new();
 
     exec::require_wt()?;
+    if backend == WorktreeBackend::Twig {
+        exec::require_twig()?;
+    }
     if !dry_run {
         exec::require_devenv()?;
         require_profile(&plan)?;
         prepare_project(&plan, profile)?;
     }
 
-    // One phase for the thread itself, one per repo, one to hand off to devenv.
-    let total = plan.worktrees.len() + 2;
+    // One phase for the thread itself, one per repo, optionally one to seed
+    // from another thread, one to hand off to devenv.
+    let total = plan.worktrees.len() + 2 + usize::from(plan.seed.is_some());
     progress.phase(
         1,
         total,
@@ -67,14 +74,7 @@ pub fn up(
             if dry_run {
                 // The branch cannot exist in a clone that does not exist yet,
                 // so print the create form without asking worktrunk.
-                let switch = Cmd::new(argv::switch_argv(
-                    &wt,
-                    worktree,
-                    &plan.branch,
-                    &worktree.base,
-                    true,
-                ))
-                .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
+                let switch = create_cmd(backend, &wt, &twig, worktree, &plan.branch, true, &config);
                 println!("{}", exec::shell_join(&switch.argv));
                 continue;
             }
@@ -109,14 +109,21 @@ pub fn up(
                 ))
             }
         };
-        let switch = Cmd::new(argv::switch_argv(
-            &wt,
-            worktree,
-            &plan.branch,
-            &worktree.base,
-            create,
-        ))
-        .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
+        // Twig refuses to create over an existing destination, and a resumed
+        // thread already has one. Worktrunk treats that as a switch; for twig
+        // the worktree is already the thread, so leave it alone.
+        if backend == WorktreeBackend::Twig && worktree.path.is_dir() {
+            if dry_run {
+                println!("{}", exec::shell_join(&list.argv));
+                continue;
+            }
+            progress.info(format!("repo {}: resuming {}", worktree.repo, plan.branch));
+            materialized.push(worktree);
+            println!("{} -> {}", worktree.repo, worktree.path.display());
+            continue;
+        }
+
+        let switch = create_cmd(backend, &wt, &twig, worktree, &plan.branch, create, &config);
 
         if dry_run {
             println!("{}", exec::shell_join(&list.argv));
@@ -155,7 +162,20 @@ pub fn up(
             ));
         }
 
-        if let Some(actual) = reported_path(&output.stdout) {
+        if backend == WorktreeBackend::Twig {
+            if !worktree.path.is_dir() {
+                return Err(detail_failure(
+                    &switch,
+                    &materialized,
+                    None,
+                    format!(
+                        "twig reported success but {} does not exist\n\
+                         hint: run the command by hand to see its output",
+                        worktree.path.display()
+                    ),
+                ));
+            }
+        } else if let Some(actual) = reported_path(&output.stdout) {
             if !same_path(&actual, &worktree.path) {
                 return Err(detail_failure(
                     &switch,
@@ -173,6 +193,20 @@ pub fn up(
 
         materialized.push(worktree);
         println!("{} -> {}", worktree.repo, worktree.path.display());
+    }
+
+    if let Some(seed) = plan.seed.as_deref() {
+        seed_from(
+            &plan,
+            seed,
+            &wt,
+            &config,
+            total - 1,
+            total,
+            dry_run,
+            progress,
+            runner,
+        )?;
     }
 
     let cmd = Cmd::new(argv::up_argv(&devenv, &plan)).with_cwd(plan.project_dir.clone());
@@ -193,6 +227,169 @@ pub fn up(
     progress.finish();
     std::io::stdout().flush()?;
     exe.exec(&exec::non_interactive(cmd))
+}
+
+/// Copy one repo's gitignored files from the seed thread into this thread.
+///
+/// The seed's branch is read from its worktree path rather than assumed to be
+/// `stack/<seed>`, because a thread can be created with `--branch`. A missing
+/// seed worktree, an unreadable listing, or a failed copy is a warning: the
+/// thread still starts, just cold.
+#[allow(clippy::too_many_arguments)]
+fn seed_from(
+    plan: &ThreadPlan,
+    seed: &str,
+    wt: &str,
+    config: &Path,
+    index: usize,
+    total: usize,
+    dry_run: bool,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    progress.phase(index, total, format!("seeding from thread \"{seed}\""));
+
+    for worktree in &plan.worktrees {
+        if !clone::is_git_checkout(&worktree.clone) {
+            progress.warn(format!(
+                "repo {}: no canonical clone, skipping the copy from thread {seed}",
+                worktree.repo
+            ));
+            continue;
+        }
+
+        let list = Cmd::new(argv::list_argv(wt, &worktree.clone, false))
+            .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
+        let output = match progress.run(
+            runner,
+            &list,
+            format!("repo {}: looking for thread {seed}", worktree.repo),
+        ) {
+            Ok(output) if output.success() => output,
+            Ok(output) => {
+                progress.warn(format!(
+                    "repo {}: cannot list worktrees (exit {}); skipping the copy from thread {seed}",
+                    worktree.repo, output.status
+                ));
+                continue;
+            }
+            Err(err) => {
+                progress.warn(format!(
+                    "repo {}: cannot list worktrees ({err:#}); skipping the copy from thread {seed}",
+                    worktree.repo
+                ));
+                continue;
+            }
+        };
+
+        let seed_path = match seed_worktree_path(worktree, seed) {
+            Some(path) => path,
+            None => {
+                progress.warn(format!(
+                    "repo {}: cannot derive the seed path from {}; skipping the copy",
+                    worktree.repo,
+                    worktree.path.display()
+                ));
+                continue;
+            }
+        };
+
+        let from = match seed_branch(&output.stdout, &seed_path) {
+            Ok(Some(branch)) => branch,
+            Ok(None) => {
+                progress.warn(format!(
+                    "repo {}: thread {seed} has no worktree at {}; skipping the copy",
+                    worktree.repo,
+                    seed_path.display()
+                ));
+                continue;
+            }
+            Err(err) => {
+                progress.warn(format!(
+                    "repo {}: {err:#}; skipping the copy from thread {seed}",
+                    worktree.repo
+                ));
+                continue;
+            }
+        };
+
+        let copy = Cmd::new(argv::copy_ignored_argv(
+            wt,
+            &worktree.clone,
+            &from,
+            &plan.branch,
+        ))
+        .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
+        if dry_run {
+            println!("{}", exec::shell_join(&copy.argv));
+            continue;
+        }
+
+        progress.info(format!(
+            "repo {}: copying gitignored files from {} to {}",
+            worktree.repo, from, plan.branch
+        ));
+        match progress.run(
+            runner,
+            &copy,
+            format!("repo {}: copying gitignored files", worktree.repo),
+        ) {
+            Ok(output) if output.success() => {
+                if let Some(summary) = first_line(&output.stdout) {
+                    progress.info(format!("repo {}: {summary}", worktree.repo));
+                }
+            }
+            Ok(output) => progress.warn(format!(
+                "repo {}: copy-ignored exited {}; the thread starts without the shared files\n{}",
+                worktree.repo,
+                output.status,
+                output.stderr_tail(10)
+            )),
+            Err(err) => progress.warn(format!(
+                "repo {}: copy-ignored could not run: {err:#}",
+                worktree.repo
+            )),
+        }
+    }
+
+    Ok(())
+}
+
+/// `<root>/threads/<seed>/<repo>`, derived from this thread's worktree path so
+/// the plan needs no root of its own.
+fn seed_worktree_path(worktree: &Worktree, seed: &str) -> Option<std::path::PathBuf> {
+    let threads = worktree.path.parent()?.parent()?;
+    Some(threads.join(seed).join(&worktree.repo))
+}
+
+fn first_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
+/// The command that materializes one worktree, depending on the stack's
+/// backend. Twig runs from the clone and creates an ordinary linked worktree;
+/// worktrunk also owns branch creation and removal.
+fn create_cmd(
+    backend: WorktreeBackend,
+    wt: &str,
+    twig: &str,
+    worktree: &Worktree,
+    branch: &str,
+    create: bool,
+    config: &Path,
+) -> Cmd {
+    match backend {
+        WorktreeBackend::Worktrunk => Cmd::new(argv::switch_argv(
+            wt,
+            worktree,
+            branch,
+            &worktree.base,
+            create,
+        ))
+        .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string()),
+        WorktreeBackend::Twig => Cmd::new(argv::twig_new_argv(twig, worktree, branch, create))
+            .with_cwd(worktree.clone.clone()),
+    }
 }
 
 /// Fail before the first worktree when the profile has no devenv project.
@@ -300,6 +497,31 @@ struct BranchList {
 #[derive(Debug, Deserialize)]
 struct BranchItem {
     branch: Option<String>,
+    /// Schema 1 puts the path here; schema 2 nests it under `worktree`.
+    path: Option<String>,
+    worktree: Option<WorktreePath>,
+}
+
+impl BranchItem {
+    fn worktree_path(&self) -> Option<&str> {
+        self.path
+            .as_deref()
+            .or_else(|| self.worktree.as_ref().map(|w| w.path.as_str()))
+    }
+}
+
+/// The branch checked out at `path`, if `wt list` reports that worktree.
+fn seed_branch(stdout: &str, path: &Path) -> Result<Option<String>> {
+    let list: BranchList = serde_json::from_str(stdout).context("cannot parse `wt list` output")?;
+    for item in list.items {
+        let Some(reported) = item.worktree_path() else {
+            continue;
+        };
+        if same_path(reported, path) {
+            return Ok(item.branch);
+        }
+    }
+    Ok(None)
 }
 
 /// A `wt switch --format=json` payload. Current worktrunk prints `path` at the

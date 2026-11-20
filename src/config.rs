@@ -19,6 +19,34 @@ pub struct Manifest {
 #[derive(Debug, Clone)]
 pub struct Stack {
     pub default_branch: String,
+    pub worktree_backend: WorktreeBackend,
+}
+
+/// Which tool creates thread worktrees. `worktrunk` is the default; `twig`
+/// creates them with copy-on-write from a nearby checkout. Status and cleanup
+/// keep using worktrunk, which reads twig-created worktrees as ordinary ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorktreeBackend {
+    #[default]
+    Worktrunk,
+    Twig,
+}
+
+impl WorktreeBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorktreeBackend::Worktrunk => "worktrunk",
+            WorktreeBackend::Twig => "twig",
+        }
+    }
+
+    fn parse(value: &str) -> Option<WorktreeBackend> {
+        match value {
+            "worktrunk" => Some(WorktreeBackend::Worktrunk),
+            "twig" => Some(WorktreeBackend::Twig),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -32,6 +60,9 @@ pub struct Repo {
 pub struct Profile {
     pub repos: Vec<String>,
     pub devenv_dir: PathBuf,
+    /// Optional thread whose worktrees seed new threads of this profile with
+    /// gitignored files (`wt step copy-ignored`).
+    pub copy_ignored_from: Option<String>,
 }
 
 impl Manifest {
@@ -61,8 +92,20 @@ impl Manifest {
                 "[stack].default_branch must not be empty".to_string(),
             ));
         }
+        let worktree_backend = match raw.stack.worktree_backend.as_deref() {
+            None => WorktreeBackend::Worktrunk,
+            Some(value) => WorktreeBackend::parse(value).ok_or_else(|| {
+                invalid(
+                    &path,
+                    format!(
+                        "[stack].worktree_backend must be \"worktrunk\" or \"twig\", got \"{value}\""
+                    ),
+                )
+            })?,
+        };
         let stack = Stack {
             default_branch: raw.stack.default_branch,
+            worktree_backend,
         };
 
         let mut repos = BTreeMap::new();
@@ -139,11 +182,23 @@ impl Manifest {
                     ),
                 ));
             }
+            let copy_ignored_from = match raw_profile.copy_ignored_from {
+                Some(seed) if !is_plain_name(&seed) => {
+                    return Err(invalid(
+                        &path,
+                        format!(
+                            "profile '{name}' copy_ignored_from '{seed}' must contain only letters, digits, '.', '_' and '-', and must not start with '.'"
+                        ),
+                    ))
+                }
+                other => other,
+            };
             profiles.insert(
                 name,
                 Profile {
                     repos: raw_profile.repos,
                     devenv_dir: root.join(devenv_text),
+                    copy_ignored_from,
                 },
             );
         }
@@ -208,6 +263,7 @@ impl Manifest {
         Ok(Resolved {
             name: name.to_string(),
             devenv_dir: profile.devenv_dir.clone(),
+            copy_ignored_from: profile.copy_ignored_from.clone(),
             repos,
         })
     }
@@ -249,6 +305,7 @@ fn invalid(path: &Path, detail: String) -> anyhow::Error {
 pub struct Resolved {
     pub name: String,
     pub devenv_dir: PathBuf,
+    pub copy_ignored_from: Option<String>,
     pub repos: Vec<ResolvedRepo>,
 }
 
@@ -296,6 +353,9 @@ pub enum ConfigError {
     InvalidThread {
         name: String,
     },
+    SeedIsSelf {
+        thread: String,
+    },
 }
 
 impl std::fmt::Display for ConfigError {
@@ -336,6 +396,10 @@ impl std::fmt::Display for ConfigError {
             ),
             ConfigError::UnknownThread { name } => write!(f, "unknown thread '{name}'"),
             ConfigError::InvalidThread { name } => write!(f, "invalid thread '{name}'"),
+            ConfigError::SeedIsSelf { thread } => write!(
+                f,
+                "thread '{thread}' cannot be its own copy_ignored_from seed"
+            ),
         }
     }
 }
@@ -360,6 +424,9 @@ impl ConfigError {
             ConfigError::UnknownThread { .. } => Some("run `pot ls` to list threads"),
             ConfigError::InvalidThread { .. } => {
                 Some("thread names may contain letters, digits, '.', '_' and '-'")
+            }
+            ConfigError::SeedIsSelf { .. } => {
+                Some("name a different thread, or drop copy_ignored_from for this run")
             }
         }
     }
@@ -387,6 +454,7 @@ struct RawManifest {
 #[serde(deny_unknown_fields)]
 struct RawStack {
     default_branch: String,
+    worktree_backend: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -403,4 +471,5 @@ struct RawRepo {
 struct RawProfile {
     repos: Vec<String>,
     devenv_dir: Option<String>,
+    copy_ignored_from: Option<String>,
 }

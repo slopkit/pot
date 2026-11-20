@@ -1,0 +1,1014 @@
+diff --git a/devenv-core/src/lib.rs b/devenv-core/src/lib.rs
+index c2bcb3e..5817e2f 100644
+--- a/devenv-core/src/lib.rs
++++ b/devenv-core/src/lib.rs
+@@ -17,6 +17,7 @@ pub mod nix_log_bridge;
+ pub mod paths;
+ pub mod ports;
+ pub mod realized;
++pub mod relocate;
+ pub mod resource;
+ pub mod settings;
+ pub mod store;
+diff --git a/devenv-core/src/relocate.rs b/devenv-core/src/relocate.rs
+new file mode 100644
+index 0000000..f83141e
+--- /dev/null
++++ b/devenv-core/src/relocate.rs
+@@ -0,0 +1,325 @@
++//! Relocation of absolute project paths.
++//!
++//! Devenv embeds absolute paths in everything it produces: the serialized Nix
++//! args that make up a cache key, the JSON returned by evaluation, and the
++//! tracked input files. Two checkouts of byte-identical content at different
++//! paths therefore evaluate to different keys, even though the Nix expression
++//! and every input it reads are the same.
++//!
++//! The types here replace those paths with stable placeholders and back again,
++//! so a cache entry written for one checkout can be reused by another one.
++//! Three paths are involved:
++//!
++//! * the project root,
++//! * its dotfile directory, lock file and temp directory (all under the root),
++//! * the per-project runtime directory, which is not under the root: it is a
++//!   hash of the dotfile directory placed under `$XDG_RUNTIME_DIR`.
++//!
++//! Relocation is textual, so it assumes the paths appear verbatim in the text
++//! (as they do in Nix path literals, JSON strings and environment values). A
++//! path escaped in a form that does not contain it verbatim, such as one hashed
++//! into a store path, is left alone; callers must treat that as "not
++//! relocatable" rather than "relocated".
++
++use std::path::{Path, PathBuf};
++
++/// Stand-in for the project root.
++pub const ROOT_PLACEHOLDER: &str = "/__devenv_eval_cache_root__";
++
++/// Stand-in for the per-project runtime directory.
++pub const RUNTIME_PLACEHOLDER: &str = "/__devenv_eval_cache_runtime__";
++
++/// Absolute paths that identify one checkout of a project.
++///
++/// An empty value means "not relocatable": texts and paths pass through
++/// unchanged. That keeps callers without project paths (tests, non-FFI
++/// backends) on the old, path-scoped behaviour.
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct ProjectPaths {
++    root: Option<PathBuf>,
++    runtime: Option<PathBuf>,
++}
++
++impl ProjectPaths {
++    /// Project paths with only the root known.
++    pub fn new(root: impl Into<PathBuf>) -> Self {
++        Self {
++            root: Some(root.into()),
++            runtime: None,
++        }
++    }
++
++    /// Add the runtime directory.
++    pub fn with_runtime(mut self, runtime: impl Into<PathBuf>) -> Self {
++        self.runtime = Some(runtime.into());
++        self
++    }
++
++    /// The project root, when known.
++    pub fn root(&self) -> Option<&Path> {
++        self.root.as_deref()
++    }
++
++    /// The runtime directory, when known.
++    pub fn runtime(&self) -> Option<&Path> {
++        self.runtime.as_deref()
++    }
++
++    /// Whether any relocation is possible.
++    pub fn is_empty(&self) -> bool {
++        self.root.is_none() && self.runtime.is_none()
++    }
++
++    /// Replace this project's absolute paths in `text` with placeholders.
++    pub fn relativize_text(&self, text: &str) -> String {
++        let mut out = text.to_owned();
++        for (path, placeholder) in self.pairs() {
++            if let Some(path) = path {
++                out = replace_path(&out, path, placeholder);
++            }
++        }
++        out
++    }
++
++    /// Replace placeholders in `text` with this project's absolute paths.
++    pub fn absolutize_text(&self, text: &str) -> String {
++        let mut out = text.to_owned();
++        for (path, placeholder) in self.pairs() {
++            if let Some(path) = path {
++                out = replace_path(&out, Path::new(placeholder), &path.to_string_lossy());
++            }
++        }
++        out
++    }
++
++    /// Map a path under this project to its placeholder form.
++    pub fn relativize_path(&self, path: &Path) -> PathBuf {
++        if let Some(root) = &self.root
++            && let Ok(rest) = path.strip_prefix(root)
++        {
++            return Path::new(ROOT_PLACEHOLDER).join(rest);
++        }
++        if let Some(runtime) = &self.runtime
++            && let Ok(rest) = path.strip_prefix(runtime)
++        {
++            return Path::new(RUNTIME_PLACEHOLDER).join(rest);
++        }
++        path.to_path_buf()
++    }
++
++    /// Map a placeholder path back to this project.
++    pub fn absolutize_path(&self, path: &Path) -> PathBuf {
++        if let (Some(root), Ok(rest)) = (&self.root, path.strip_prefix(ROOT_PLACEHOLDER)) {
++            return root.join(rest);
++        }
++        if let (Some(runtime), Ok(rest)) = (&self.runtime, path.strip_prefix(RUNTIME_PLACEHOLDER)) {
++            return runtime.join(rest);
++        }
++        path.to_path_buf()
++    }
++
++    /// `(path, placeholder)` pairs, longest path first so a nested path is
++    /// rewritten before the directory that contains it.
++    fn pairs(&self) -> Vec<(Option<&Path>, &'static str)> {
++        let mut pairs = vec![
++            (self.root.as_deref(), ROOT_PLACEHOLDER),
++            (self.runtime.as_deref(), RUNTIME_PLACEHOLDER),
++        ];
++        pairs.sort_by_key(|(path, _)| std::cmp::Reverse(path.map(|path| path.as_os_str().len())));
++        pairs
++    }
++}
++
++/// Rewrite `from` to `to` in `text`, matching whole paths only.
++///
++/// A match counts only when the following byte cannot continue a path
++/// component and the preceding byte cannot be one either, so replacing
++/// `/srv/app` leaves `/srv/application` alone.
++///
++/// The allowed terminators are the ones a serialized path can be followed by:
++/// end of text, a path separator, whitespace, and the quoting and punctuation
++/// used by Nix syntax, JSON and shell-style `KEY=value` pairs. A path followed
++/// by something else is left alone, which only costs a cache hit.
++pub fn replace_path(text: &str, from: &Path, to: &str) -> String {
++    let Some(from) = from.to_str() else {
++        return text.to_owned();
++    };
++    if from.is_empty() || from == "/" {
++        return text.to_owned();
++    }
++
++    let bytes = text.as_bytes();
++    let needle = from.as_bytes();
++    let mut out = String::with_capacity(text.len());
++    let mut index = 0;
++    while index + needle.len() <= bytes.len() {
++        let matches = &bytes[index..index + needle.len()] == needle
++            && terminates_path(bytes.get(index + needle.len()).copied())
++            && !preceded_by_component(&bytes[..index]);
++        if matches {
++            out.push_str(to);
++            index += needle.len();
++        } else {
++            // Advance one whole character to keep `index` on a boundary.
++            let ch = text[index..].chars().next().expect("index is in bounds");
++            out.push(ch);
++            index += ch.len_utf8();
++        }
++    }
++    out.push_str(&text[index..]);
++    out
++}
++
++/// Bytes that can legitimately follow a complete path in serialized output.
++fn terminates_path(byte: Option<u8>) -> bool {
++    match byte {
++        None => true,
++        Some(byte) => matches!(
++            byte,
++            b'/' | b'"'
++                | b'\''
++                | b';'
++                | b' '
++                | b'\n'
++                | b'\r'
++                | b'\t'
++                | b','
++                | b':'
++                | b'='
++                | b')'
++                | b']'
++                | b'}'
++        ),
++    }
++}
++
++/// Whether the text before a match ends inside a path component.
++fn preceded_by_component(prefix: &[u8]) -> bool {
++    match prefix.last() {
++        None => false,
++        Some(byte) => {
++            byte.is_ascii_alphanumeric()
++                || matches!(
++                    byte,
++                    b'.' | b'-' | b'_' | b'+' | b'~' | b'@' | b'%' | b'#' | b'!'
++                )
++        }
++    }
++}
++
++/// Rewrite `path` from one project layout into another.
++///
++/// Paths outside `from_root` are returned unchanged.
++pub fn relocate_path(path: &Path, from_root: &Path, to_root: &Path) -> PathBuf {
++    match path.strip_prefix(from_root) {
++        Ok(rest) => to_root.join(rest),
++        Err(_) => path.to_path_buf(),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn paths() -> ProjectPaths {
++        ProjectPaths::new("/home/user/projects/pot/threads/one")
++            .with_runtime("/run/user/1000/devenv-a1b2c3d")
++    }
++
++    #[test]
++    fn relativize_text_replaces_root_dotfile_and_runtime() {
++        let text = r#"devenv_root = /home/user/projects/pot/threads/one;
++devenv_dotfile = /home/user/projects/pot/threads/one/.devenv;
++devenv_runtime = /run/user/1000/devenv-a1b2c3d;"#;
++        let relocated = paths().relativize_text(text);
++        assert_eq!(
++            relocated,
++            r#"devenv_root = /__devenv_eval_cache_root__;
++devenv_dotfile = /__devenv_eval_cache_root__/.devenv;
++devenv_runtime = /__devenv_eval_cache_runtime__;"#
++        );
++    }
++
++    #[test]
++    fn two_roots_produce_the_same_relocated_text() {
++        let one = ProjectPaths::new("/home/user/threads/one")
++            .with_runtime("/run/user/1000/devenv-aaaaaaa");
++        let two = ProjectPaths::new("/home/user/threads/two")
++            .with_runtime("/run/user/1000/devenv-bbbbbbb");
++        let text = |paths: &ProjectPaths| {
++            paths.relativize_text(&format!(
++                "{{ root = {}; runtime = {}; }}",
++                paths.root().unwrap().display(),
++                paths.runtime().unwrap().display()
++            ))
++        };
++        assert_eq!(text(&one), text(&two));
++    }
++
++    #[test]
++    fn absolutize_round_trips() {
++        let paths = paths();
++        let text = r#"{"DEVENV_ROOT":"/home/user/projects/pot/threads/one","DEVENV_RUNTIME":"/run/user/1000/devenv-a1b2c3d"}"#;
++        assert_eq!(paths.absolutize_text(&paths.relativize_text(text)), text);
++    }
++
++    #[test]
++    fn replacement_respects_path_boundaries() {
++        assert_eq!(
++            replace_path("/srv/application/x", Path::new("/srv/app"), "/P"),
++            "/srv/application/x"
++        );
++        assert_eq!(
++            replace_path("/srv/app/x", Path::new("/srv/app"), "/P"),
++            "/P/x"
++        );
++        assert_eq!(
++            replace_path("prefix=/srv/app", Path::new("/srv/app"), "/P"),
++            "prefix=/P"
++        );
++        assert_eq!(
++            replace_path("/x/srv/app", Path::new("/srv/app"), "/P"),
++            "/x/srv/app"
++        );
++    }
++
++    #[test]
++    fn replacement_handles_repeated_and_trailing_occurrences() {
++        let text = "/srv/app:/srv/app/common:/srv/app";
++        assert_eq!(
++            replace_path(text, Path::new("/srv/app"), "/P"),
++            "/P:/P/common:/P"
++        );
++    }
++
++    #[test]
++    fn empty_project_paths_do_not_rewrite() {
++        let paths = ProjectPaths::default();
++        assert!(paths.is_empty());
++        assert_eq!(paths.relativize_text("/srv/app"), "/srv/app");
++        assert_eq!(
++            paths.relativize_path(Path::new("/srv/app/x")),
++            PathBuf::from("/srv/app/x")
++        );
++    }
++
++    #[test]
++    fn relocate_path_keeps_outside_paths() {
++        assert_eq!(
++            relocate_path(
++                Path::new("/old/root/devenv.nix"),
++                Path::new("/old/root"),
++                Path::new("/new/root")
++            ),
++            PathBuf::from("/new/root/devenv.nix")
++        );
++        assert_eq!(
++            relocate_path(
++                Path::new("/nix/store/x-devenv.nix"),
++                Path::new("/old/root"),
++                Path::new("/new/root")
++            ),
++            PathBuf::from("/nix/store/x-devenv.nix")
++        );
++    }
++}
+diff --git a/devenv-eval-cache/migrations/20261115000000_add-cached-eval-root.sql b/devenv-eval-cache/migrations/20261115000000_add-cached-eval-root.sql
+new file mode 100644
+index 0000000..68cf3ec
+--- /dev/null
++++ b/devenv-eval-cache/migrations/20261115000000_add-cached-eval-root.sql
+@@ -0,0 +1,17 @@
++-- Record which checkout produced a cached evaluation.
++--
++-- Cache keys no longer embed the absolute project paths, so an entry can be
++-- reused by another checkout of byte-identical content. The root column says
++-- which checkout wrote it: input paths are relocated to the reader's root
++-- before validation, and entries that own allocated resources (ports) are
++-- only replayed into the checkout that allocated them.
++ALTER TABLE cached_eval ADD COLUMN root TEXT NOT NULL DEFAULT '';
++
++-- Entries written by older versions have absolute paths in json_output and no
++-- root, so they cannot be relocated. Their keys also embedded those paths, so
++-- they can never be hit under the relocatable key scheme. Drop them once
++-- instead of leaving unreachable rows behind.
++DELETE FROM eval_input_path;
++DELETE FROM eval_env_input;
++DELETE FROM eval_resource_spec;
++DELETE FROM cached_eval;
+diff --git a/devenv-eval-cache/src/caching_eval.rs b/devenv-eval-cache/src/caching_eval.rs
+index 93f0e81..6c5b787 100644
+--- a/devenv-eval-cache/src/caching_eval.rs
++++ b/devenv-eval-cache/src/caching_eval.rs
+@@ -20,7 +20,7 @@ use serde::{Serialize, de::DeserializeOwned};
+ use sqlx::SqlitePool;
+ use std::future::Future;
+ use std::io;
+-use std::path::PathBuf;
++use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+ use std::time::SystemTime;
+ use tracing::{debug, trace, warn};
+@@ -33,6 +33,7 @@ use crate::ffi_cache::{CachingConfig, EvalCacheKey, EvalInputTracker};
+ use crate::resource_manager::{EvalResourceRegistry, EvalResourceSpec};
+ use devenv_activity::Activity;
+ use devenv_core::nix_log_bridge::NixLogBridge;
++use devenv_core::relocate::{ProjectPaths, relocate_path};
+ 
+ /// Result of a cache lookup.
+ #[derive(Debug)]
+@@ -45,6 +46,40 @@ pub struct CachedEvalResult {
+     pub inputs: Vec<Input>,
+ }
+ 
++/// The checkout root recorded for a cache entry, if it has one.
++///
++/// Entries written before roots were recorded, and entries stored without
++/// project paths, have no root and are never relocated.
++fn entry_root(root: &str) -> Option<&Path> {
++    if root.is_empty() {
++        None
++    } else {
++        Some(Path::new(root))
++    }
++}
++
++/// Whether a cache entry was written for a different checkout.
++fn is_other_checkout(entry: Option<&Path>, current: Option<&Path>) -> bool {
++    matches!((entry, current), (Some(entry), Some(current)) if entry != current)
++}
++
++/// Rewrite the input paths of a cache entry to the checkout reading it.
++///
++/// The recorded content hashes are path-independent, so validation has to
++/// look at this checkout's copies of the same files, not the ones that
++/// happened to exist when the entry was written.
++fn relocate_file_rows(rows: &mut [FileInputRow], entry: Option<&Path>, current: Option<&Path>) {
++    let (Some(entry), Some(current)) = (entry, current) else {
++        return;
++    };
++    if entry == current {
++        return;
++    }
++    for row in rows {
++        row.path = relocate_path(&row.path, entry, current);
++    }
++}
++
+ /// Cache-layer failures (DB, IO, serde, cached-state restoration). Evaluation failures
+ /// from caller-supplied closures live on [`Error::Eval`] instead, so this
+ /// crate stays agnostic of the caller's error type.
+@@ -76,9 +111,15 @@ pub enum Error<E> {
+ /// This service provides transparent caching for Nix evaluation operations.
+ /// It validates cached results by checking if input files and environment
+ /// variables have changed since the result was cached.
++///
++/// Entries are stored relative to [`ProjectPaths`], so two checkouts of the
++/// same content can share them. Entries that own allocated resources, such as
++/// ports, stay bound to the project that allocated them and are never replayed
++/// into another checkout.
+ pub struct CachingEvalService {
+     pool: SqlitePool,
+     config: CachingConfig,
++    project: ProjectPaths,
+ }
+ 
+ impl CachingEvalService {
+@@ -87,12 +128,26 @@ impl CachingEvalService {
+         Self {
+             pool,
+             config: CachingConfig::default(),
++            project: ProjectPaths::default(),
+         }
+     }
+ 
+     /// Create a new caching service with custom configuration.
+     pub fn with_config(pool: SqlitePool, config: CachingConfig) -> Self {
+-        Self { pool, config }
++        Self {
++            pool,
++            config,
++            project: ProjectPaths::default(),
++        }
++    }
++
++    /// Store and read entries as belonging to `project`.
++    ///
++    /// Without project paths the cache stays scoped to the absolute paths in
++    /// the key, which is the behaviour of a single checkout.
++    pub fn with_project(mut self, project: ProjectPaths) -> Self {
++        self.project = project;
++        self
+     }
+ 
+     /// Get the database pool reference.
+@@ -120,8 +175,26 @@ impl CachingEvalService {
+             return Ok(None);
+         };
+ 
++        // An entry that owns allocated resources (ports) belongs to the
++        // checkout that allocated them. Replaying it here would make this
++        // checkout reuse another one's ports.
++        let entry_root = entry_root(&eval_row.root);
++        if is_other_checkout(entry_root, self.project.root())
++            && !db::get_resource_specs_by_eval_id(&self.pool, eval_row.id)
++                .await?
++                .is_empty()
++        {
++            debug!(
++                key_hash = %key.key_hash,
++                attr_name = %key.attr_name,
++                "cached eval owns resources allocated for another checkout"
++            );
++            return Ok(None);
++        }
++
+         // Load file and env inputs
+-        let file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
++        let mut file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
++        relocate_file_rows(&mut file_rows, entry_root, self.project.root());
+         let env_rows = db::get_envs_by_eval_id(&self.pool, eval_row.id).await?;
+ 
+         // Validate inputs
+@@ -147,7 +220,7 @@ impl CachingEvalService {
+         );
+ 
+         Ok(Some(CachedEvalResult {
+-            json_output: eval_row.json_output,
++            json_output: self.project.absolutize_text(&eval_row.json_output),
+             eval_id: eval_row.id,
+             inputs: file_rows
+                 .into_iter()
+@@ -159,6 +232,10 @@ impl CachingEvalService {
+ 
+     /// Store a new eval result with its inputs.
+     ///
++    /// The output is stored with the project paths replaced by placeholders,
++    /// and the root that produced it is recorded, so another checkout can
++    /// relocate the entry on a hit.
++    ///
+     /// Returns the eval_id of the stored result, which can be used to
+     /// store associated resource specs.
+     pub async fn store(
+@@ -168,14 +245,16 @@ impl CachingEvalService {
+         inputs: Vec<Input>,
+     ) -> Result<i64, CacheError> {
+         let input_hash = Input::compute_input_hash(&inputs);
++        let json_output = self.project.relativize_text(json_output);
+ 
+         let (eval_id, _, _) = db::insert_eval_with_inputs(
+             &self.pool,
+             &key.key_hash,
+             &key.attr_name,
+             &input_hash,
+-            json_output,
++            &json_output,
+             &inputs,
++            self.project.root(),
+         )
+         .await?;
+ 
+@@ -214,8 +293,9 @@ impl CachingEvalService {
+ 
+     /// Get the file input paths for a cached eval by key.
+     ///
+-    /// Returns the list of file paths that were tracked during evaluation.
+-    /// Directories are filtered out since direnv's watch_file only works with files.
++    /// Returns the list of file paths that were tracked during evaluation,
++    /// relocated to this project. Directories are filtered out since direnv's
++    /// watch_file only works with files.
+     /// Returns an empty vec if the key is not found.
+     pub async fn get_file_inputs(
+         &self,
+@@ -225,7 +305,12 @@ impl CachingEvalService {
+             return Ok(Vec::new());
+         };
+ 
+-        let file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
++        let mut file_rows = db::get_files_by_eval_id(&self.pool, eval_row.id).await?;
++        relocate_file_rows(
++            &mut file_rows,
++            entry_root(&eval_row.root),
++            self.project.root(),
++        );
+         // Filter out directories - direnv watch_file only works with files
+         Ok(file_rows
+             .into_iter()
+@@ -1024,6 +1109,77 @@ mod tests {
+         assert_eq!(cached.json_output, json_output);
+     }
+ 
++    #[sqlx::test]
++    async fn test_cache_hit_relocates_an_entry_to_another_checkout(pool: SqlitePool) {
++        let one = TempDir::new().unwrap();
++        let two = TempDir::new().unwrap();
++        let config_one = one.path().join("devenv.nix");
++        let config_two = two.path().join("devenv.nix");
++        std::fs::write(&config_one, "{ }").unwrap();
++        std::fs::write(&config_two, "{ }").unwrap();
++
++        let key = EvalCacheKey::from_test_string("(import <root> {})", "config.shell");
++        let json_for =
++            |root: &std::path::Path| format!(r#"{{"DEVENV_ROOT":"{}"}}"#, root.display());
++
++        let inputs = vec![Input::File(
++            FileInputDesc::new(config_one, SystemTime::now(), false).unwrap(),
++        )];
++        CachingEvalService::new(pool.clone())
++            .with_project(ProjectPaths::new(one.path()))
++            .store(&key, &json_for(one.path()), inputs)
++            .await
++            .unwrap();
++
++        let cached = CachingEvalService::new(pool)
++            .with_project(ProjectPaths::new(two.path()))
++            .get_cached(&key)
++            .await
++            .unwrap()
++            .expect("entry written for another checkout should hit");
++
++        assert_eq!(cached.json_output, json_for(two.path()));
++        match &cached.inputs[0] {
++            Input::File(file) => assert_eq!(file.path, config_two),
++            other => panic!("expected a file input, got {other:?}"),
++        }
++    }
++
++    #[sqlx::test]
++    async fn test_resource_owning_entry_is_not_reused_across_checkouts(pool: SqlitePool) {
++        let one = TempDir::new().unwrap();
++        let two = TempDir::new().unwrap();
++        let key = EvalCacheKey::from_test_string("(import <root> {})", "config.ports");
++
++        let service =
++            CachingEvalService::new(pool.clone()).with_project(ProjectPaths::new(one.path()));
++        let eval_id = service
++            .store(&key, r#"{"port":8080}"#, vec![])
++            .await
++            .unwrap();
++        db::insert_resource_specs(
++            &pool,
++            eval_id,
++            &[EvalResourceSpec {
++                type_id: "ports".to_string(),
++                data: serde_json::json!({"api": 8080}),
++            }],
++        )
++        .await
++        .unwrap();
++
++        assert!(
++            service.get_cached(&key).await.unwrap().is_some(),
++            "the checkout that allocated the port can still reuse the entry"
++        );
++
++        let elsewhere = CachingEvalService::new(pool).with_project(ProjectPaths::new(two.path()));
++        assert!(
++            elsewhere.get_cached(&key).await.unwrap().is_none(),
++            "another checkout must not replay the allocated port"
++        );
++    }
++
+     #[sqlx::test]
+     async fn test_force_refresh_bypasses_cache(pool: SqlitePool) {
+         let config = CachingConfig {
+diff --git a/devenv-eval-cache/src/db.rs b/devenv-eval-cache/src/db.rs
+index 91fcb69..5d122c7 100644
+--- a/devenv-eval-cache/src/db.rs
++++ b/devenv-eval-cache/src/db.rs
+@@ -1,5 +1,6 @@
+ use crate::eval_inputs::{EnvInputDesc, FileInputDesc, Input};
+ use devenv_cache_core::{file::TrackedFile, time};
++use devenv_core::relocate::relocate_path;
+ use sqlx::sqlite::{Sqlite, SqliteRow};
+ use sqlx::{Acquire, Row, SqlitePool};
+ use std::ffi::OsStr;
+@@ -152,8 +153,10 @@ pub struct EvalRow {
+     pub attr_name: String,
+     /// A hash of the content hashes of the input files/envs
+     pub input_hash: String,
+-    /// The JSON output of the evaluation
++    /// The JSON output of the evaluation, with project paths as placeholders
+     pub json_output: String,
++    /// The project root the entry was evaluated for, empty when unknown
++    pub root: String,
+     /// The time the cached eval was checked or created
+     pub updated_at: SystemTime,
+ }
+@@ -165,6 +168,7 @@ impl sqlx::FromRow<'_, SqliteRow> for EvalRow {
+         let attr_name: String = row.get("attr_name");
+         let input_hash: String = row.get("input_hash");
+         let json_output: String = row.get("json_output");
++        let root: String = row.get("root");
+         let updated_at: i64 = row.get("updated_at");
+         Ok(Self {
+             id,
+@@ -172,6 +176,7 @@ impl sqlx::FromRow<'_, SqliteRow> for EvalRow {
+             attr_name,
+             input_hash,
+             json_output,
++            root,
+             updated_at: time::system_time_from_unix_seconds(updated_at),
+         })
+     }
+@@ -202,6 +207,9 @@ where
+ }
+ 
+ /// Insert a cached eval with its inputs (files and env vars).
++///
++/// `root` records the checkout the entry was evaluated for; `json_output` is
++/// expected to carry placeholders instead of that checkout's absolute paths.
+ pub async fn insert_eval_with_inputs<'a, A>(
+     conn: A,
+     key_hash: &str,
+@@ -209,6 +217,7 @@ pub async fn insert_eval_with_inputs<'a, A>(
+     input_hash: &str,
+     json_output: &str,
+     inputs: &[Input],
++    root: Option<&Path>,
+ ) -> Result<(i64, Vec<i64>, Vec<i64>), sqlx::Error>
+ where
+     A: Acquire<'a, Database = Sqlite>,
+@@ -217,7 +226,7 @@ where
+     let mut tx = conn.begin().await?;
+ 
+     delete_eval(&mut tx, key_hash).await?;
+-    let eval_id = insert_eval(&mut tx, key_hash, attr_name, input_hash, json_output).await?;
++    let eval_id = insert_eval(&mut tx, key_hash, attr_name, input_hash, json_output, root).await?;
+ 
+     // Partition and extract file and env inputs
+     let (file_inputs, env_inputs) = Input::partition_refs(inputs);
+@@ -236,6 +245,7 @@ async fn insert_eval<'a, A>(
+     attr_name: &str,
+     input_hash: &str,
+     json_output: &str,
++    root: Option<&Path>,
+ ) -> Result<i64, sqlx::Error>
+ where
+     A: Acquire<'a, Database = Sqlite>,
+@@ -244,8 +254,8 @@ where
+ 
+     let record = sqlx::query(
+         r#"
+-        INSERT INTO cached_eval (key_hash, attr_name, input_hash, json_output)
+-        VALUES (?, ?, ?, ?)
++        INSERT INTO cached_eval (key_hash, attr_name, input_hash, json_output, root)
++        VALUES (?, ?, ?, ?, ?)
+         RETURNING id
+         "#,
+     )
+@@ -253,6 +263,10 @@ where
+     .bind(attr_name)
+     .bind(input_hash)
+     .bind(json_output)
++    .bind(
++        root.map(|root| root.to_string_lossy().into_owned())
++            .unwrap_or_default(),
++    )
+     .fetch_one(&mut *conn)
+     .await?;
+ 
+@@ -569,10 +583,16 @@ where
+ /// Get file inputs for a specific evaluation by its cache key hash.
+ ///
+ /// This returns the file inputs that were tracked during the evaluation
+-/// identified by the given key_hash. Returns empty vec if no such eval exists.
++/// identified by the given key_hash, relocated to the caller's checkout.
++/// Returns empty vec if no such eval exists.
++///
++/// `current_root` is the project root of the caller. Entries written for a
++/// different checkout recorded their inputs under that checkout's root, so the
++/// paths are rewritten before they are returned.
+ pub async fn get_file_inputs_by_key_hash(
+     pool: &SqlitePool,
+     key_hash: &str,
++    current_root: &Path,
+ ) -> Result<Vec<FileInputDesc>, sqlx::Error> {
+     // First look up the eval to get its ID
+     let Some(eval_row) = get_eval_by_key_hash(pool, key_hash).await? else {
+@@ -582,7 +602,23 @@ pub async fn get_file_inputs_by_key_hash(
+     // Get the file inputs for this eval
+     let file_rows = get_files_by_eval_id(pool, eval_row.id).await?;
+ 
+-    Ok(file_rows.into_iter().map(FileInputDesc::from).collect())
++    let entry_root = if eval_row.root.is_empty() {
++        None
++    } else {
++        Some(Path::new(&eval_row.root))
++    };
++
++    Ok(file_rows
++        .into_iter()
++        .map(|mut row| {
++            if let Some(entry_root) = entry_root
++                && entry_root != current_root
++            {
++                row.path = relocate_path(&row.path, entry_root, current_root);
++            }
++            FileInputDesc::from(row)
++        })
++        .collect())
+ }
+ 
+ /// Get all unique file paths that have been tracked by any evaluation.
+@@ -684,6 +720,7 @@ mod tests {
+             &input_hash,
+             json_output,
+             &inputs,
++            None,
+         )
+         .await
+         .unwrap();
+@@ -738,6 +775,7 @@ mod tests {
+             &input_hash1,
+             json_output1,
+             &inputs1,
++            None,
+         )
+         .await
+         .unwrap();
+@@ -760,6 +798,7 @@ mod tests {
+             &input_hash2,
+             json_output2,
+             &inputs2,
++            None,
+         )
+         .await
+         .unwrap();
+@@ -797,7 +836,7 @@ mod tests {
+         let input_hash1 = Input::compute_input_hash(&inputs1);
+ 
+         let (_, file_ids1, _) =
+-            insert_eval_with_inputs(&pool, &key1, "attr1", &input_hash1, "{}", &inputs1)
++            insert_eval_with_inputs(&pool, &key1, "attr1", &input_hash1, "{}", &inputs1, None)
+                 .await
+                 .unwrap();
+ 
+@@ -807,7 +846,7 @@ mod tests {
+         let input_hash2 = Input::compute_input_hash(&inputs2);
+ 
+         let (_, file_ids2, _) =
+-            insert_eval_with_inputs(&pool, &key2, "attr2", &input_hash2, "{}", &inputs2)
++            insert_eval_with_inputs(&pool, &key2, "attr2", &input_hash2, "{}", &inputs2, None)
+                 .await
+                 .unwrap();
+ 
+@@ -836,6 +875,7 @@ mod tests {
+             &input_hash,
+             r#"{"port":8080}"#,
+             &inputs,
++            None,
+         )
+         .await
+         .unwrap();
+@@ -860,6 +900,7 @@ mod tests {
+             &input_hash,
+             r#"{"value":42}"#,
+             &inputs,
++            None,
+         )
+         .await
+         .unwrap();
+diff --git a/devenv-nix-backend/src/backend.rs b/devenv-nix-backend/src/backend.rs
+index 01db5a9..7485452 100644
+--- a/devenv-nix-backend/src/backend.rs
++++ b/devenv-nix-backend/src/backend.rs
+@@ -45,6 +45,7 @@ use devenv_core::evaluator::{
+ use devenv_core::nix_args::NixpkgsConfigForNix;
+ use devenv_core::nix_log_bridge::{EvalActivityGuard, NixLogBridge};
+ use devenv_core::realized::RealizedPathsObserver;
++use devenv_core::relocate::ProjectPaths;
+ use devenv_core::store::StorePath as CoreStorePath;
+ use devenv_core::store::{GcOptions, Store as StoreTrait};
+ use devenv_core::{CacheSettings, DevenvPaths, NixSettings, StoreSettings};
+@@ -214,13 +215,27 @@ fn eval_cache_error_into_miette(e: devenv_eval_cache::Error<miette::Error>) -> m
+     }
+ }
+ 
++/// Cache key for one evaluated attribute.
++///
++/// The serialized Nix args are relocated first: the project root, its dotfile
++/// directory, lock file and temp directory, and the per-project runtime
++/// directory all differ between two checkouts of the same content, and the
++/// shell they describe does not. Keying on the relocated text lets a second
++/// checkout reuse the first one's evaluation instead of redoing it.
++///
++/// Everything else in the args — module options, profiles, secrets, nixpkgs
++/// configuration, the lock fingerprint and the primop state — stays in the
++/// key, so a hit still requires identical configuration.
+ fn cache_key_for(
+     bootstrap_args: &BootstrapArgs,
+     primops: &PrimopRegistry,
+     attr_name: &str,
++    project: &ProjectPaths,
+ ) -> EvalCacheKey {
+-    let cache_key_args =
+-        eval_cache_key_args(bootstrap_args.as_str(), &primops.cache_key_fragment());
++    let cache_key_args = eval_cache_key_args(
++        &project.relativize_text(bootstrap_args.as_str()),
++        &primops.cache_key_fragment(),
++    );
+     EvalCacheKey::from_nix_args_str(&cache_key_args, attr_name)
+ }
+ 
+@@ -324,8 +339,9 @@ impl NixCBackend {
+         if self.caching_eval_state.get().is_some() {
+             return;
+         }
++        let project = self.project_paths();
+         let cache_key_args = eval_cache_key_args(
+-            self.bootstrap_args.as_str(),
++            &project.relativize_text(self.bootstrap_args.as_str()),
+             &self.primops.cache_key_fragment(),
+         );
+ 
+@@ -352,7 +368,8 @@ impl NixCBackend {
+                     },
+                     excluded_path_exceptions: vec![self.paths.dotfile.join("state")],
+                 };
+-                let service = CachingEvalService::with_config(pool.clone(), config.clone());
++                let service = CachingEvalService::with_config(pool.clone(), config.clone())
++                    .with_project(project.clone());
+                 let invalidation_flag = self.devenv_value_invalidated.clone();
+                 CachedEval::with_cache_and_inputs(
+                     service,
+@@ -383,7 +400,18 @@ impl NixCBackend {
+     }
+ 
+     pub fn cache_key(&self, attr_name: &str) -> EvalCacheKey {
+-        cache_key_for(&self.bootstrap_args, &self.primops, attr_name)
++        cache_key_for(
++            &self.bootstrap_args,
++            &self.primops,
++            attr_name,
++            &self.project_paths(),
++        )
++    }
++
++    /// The absolute paths that identify this checkout, for relocating cache
++    /// keys and cached results to another checkout of the same content.
++    pub fn project_paths(&self) -> ProjectPaths {
++        ProjectPaths::new(self.paths.root.clone()).with_runtime(self.paths.runtime.clone())
+     }
+ 
+     pub fn paths(&self) -> &DevenvPaths {
+@@ -1768,6 +1796,7 @@ mod tests {
+ 
+     use super::{cache_key_for, core_config_watch_paths, write_nixpkgs_config};
+     use crate::primops::{AllocatePortPrimop, PrimopRegistry};
++    use devenv_core::relocate::ProjectPaths;
+     use devenv_core::{PortAllocator, bootstrap_args::BootstrapArgs, config::NixpkgsConfig};
+     use serde::Serialize;
+     use tempfile::TempDir;
+@@ -1801,16 +1830,56 @@ mod tests {
+         let mut primops = PrimopRegistry::new();
+         primops.add(AllocatePortPrimop::new(allocator.clone()));
+ 
+-        let shell_key = cache_key_for(&args, &primops, "shell");
++        let shell_key = cache_key_for(&args, &primops, "shell", &ProjectPaths::default());
+         allocator.set_enabled(true);
+-        let up_key = cache_key_for(&args, &primops, "shell");
++        let up_key = cache_key_for(&args, &primops, "shell", &ProjectPaths::default());
+         allocator.set_strict(true);
+-        let strict_key = cache_key_for(&args, &primops, "shell");
++        let strict_key = cache_key_for(&args, &primops, "shell", &ProjectPaths::default());
+ 
+         assert_ne!(shell_key.key_hash, up_key.key_hash);
+         assert_ne!(up_key.key_hash, strict_key.key_hash);
+     }
+ 
++    #[test]
++    fn cache_key_is_the_same_for_identical_content_at_two_roots() {
++        #[derive(Serialize)]
++        struct RootArgs<'a> {
++            devenv_root: &'a std::path::Path,
++            devenv_runtime: &'a std::path::Path,
++            version: &'a str,
++        }
++
++        let primops = PrimopRegistry::new();
++        let one =
++            ProjectPaths::new("/tmp/threads/one").with_runtime("/run/user/1000/devenv-1111111");
++        let two =
++            ProjectPaths::new("/tmp/threads/two").with_runtime("/run/user/1000/devenv-2222222");
++
++        let key_at = |project: &ProjectPaths| {
++            let args = BootstrapArgs::from_serializable(&RootArgs {
++                devenv_root: project.root().unwrap(),
++                devenv_runtime: project.runtime().unwrap(),
++                version: "test",
++            })
++            .unwrap();
++            cache_key_for(&args, &primops, "shell", project)
++        };
++
++        assert_eq!(key_at(&one).key_hash, key_at(&two).key_hash);
++
++        // Different content must still produce a different key.
++        let different = BootstrapArgs::from_serializable(&RootArgs {
++            devenv_root: one.root().unwrap(),
++            devenv_runtime: one.runtime().unwrap(),
++            version: "other",
++        })
++        .unwrap();
++        assert_ne!(
++            key_at(&one).key_hash,
++            cache_key_for(&different, &primops, "shell", &one).key_hash
++        );
++    }
++
+     #[test]
+     fn nixpkgs_config_unfree_predicate_mentions_devenv_yaml_options() {
+         let temp_dir = TempDir::new().expect("failed to create temp dir");
+diff --git a/devenv/src/reload/owner.rs b/devenv/src/reload/owner.rs
+index 9621e8c..62b87e1 100644
+--- a/devenv/src/reload/owner.rs
++++ b/devenv/src/reload/owner.rs
+@@ -225,7 +225,7 @@ async fn add_watch_paths(devenv: &Devenv, watcher: &WatcherHandle) {
+     let dotfile = devenv.dotfile().to_path_buf();
+ 
+     if let Some(cache_key) = devenv.shell_cache_key()
+-        && watch_by_key(pool, &cache_key.key_hash, watcher, &dotfile).await
++        && watch_by_key(pool, &cache_key.key_hash, watcher, &dotfile, devenv.root()).await
+     {
+         return;
+     }
+@@ -238,8 +238,9 @@ async fn watch_by_key(
+     key_hash: &str,
+     watcher: &WatcherHandle,
+     dotfile: &Path,
++    root: &Path,
+ ) -> bool {
+-    match devenv_eval_cache::get_file_inputs_by_key_hash(pool, key_hash).await {
++    match devenv_eval_cache::get_file_inputs_by_key_hash(pool, key_hash, root).await {
+         Ok(inputs) if !inputs.is_empty() => {
+             let paths: Vec<PathBuf> = inputs
+                 .into_iter()
