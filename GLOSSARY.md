@@ -1,0 +1,57 @@
+# pot
+
+pot runs a stack of repositories as one development environment, with an isolated branch and checkout per task.
+
+## Language
+
+### The stack
+
+**Stack**:
+A set of repositories that only work together, described by one manifest at the stack root.
+_Avoid_: Workspace, monorepo
+
+**Repo**:
+One repository named in the manifest, with a remote URL and a ref.
+_Avoid_: Project, module
+
+**Ref**:
+The branch of a repo that new threads start from and that their work is measured against.
+_Avoid_: Default branch, main, base (when meaning the manifest value)
+
+**Canonical clone**:
+The single local clone of a repo that every thread's worktree of that repo is created from; only `pull` moves its ref.
+_Avoid_: Main checkout, source repo
+
+**Profile**:
+A named subset of the stack's repos together with the environment definition that runs them.
+_Avoid_: Environment, config
+
+### Threads
+
+**Thread**:
+One task: one branch in every repo of a profile, one worktree per repo, and its own running environment.
+_Avoid_: Workspace, session, task branch
+
+**Thread branch**:
+The branch a thread has checked out in every one of its repos; it identifies the thread inside each repo.
+
+**Seed thread**:
+A long-lived thread whose ignored files (dependencies, caches, local settings) are copied into new threads of a profile so they start warm.
+_Avoid_: Cache thread, template
+
+**Worktree backend**:
+The method pot uses to create a thread's worktrees: plain git, or copy-on-write from a nearby checkout.
+_Avoid_: Worktree tool
+
+### Thread state
+
+**Dirty**:
+A worktree with staged, modified, untracked, renamed, deleted or conflicted files, or a submodule with changes; ignored files never make it dirty.
+
+**Merged**:
+A thread branch whose work is already on the repo's ref: merging it into the ref would change nothing, as after a squash merge.
+_Avoid_: Integrated, landed
+
+**Ahead**:
+The number of thread-branch commits whose work is not yet on the repo's ref in its canonical clone: the commits after the newest one that is already merged. Zero when the whole branch is merged.
+_Avoid_: Unmerged, unpushed
