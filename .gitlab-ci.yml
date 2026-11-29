@@ -9,6 +9,8 @@ include:
     inputs:
       app: pot
       config: cram.toml
+      website_project: slopkit/pot-website
+      website_token: CRAM_WEBSITE_TOKEN
 
 test:
   stage: test
