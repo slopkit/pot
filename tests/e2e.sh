@@ -5,6 +5,10 @@
 #
 #     bash tests/e2e.sh
 #     E2E_DIR=/tmp/my-run E2E_TIMEOUT=600 bash tests/e2e.sh
+#     E2E_BACKEND=twig bash tests/e2e.sh     # worktrees through `pot __twig`
+#
+# E2E_BACKEND is the manifest's `worktree_backend`: `git` (default) or `twig`.
+# Run it once per backend before a release.
 #
 # The stack root is removed on success and kept for inspection on failure.
 # Any Rust change must be driven by `cargo test`; this script only proves the
@@ -15,6 +19,7 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 E2E_DIR="${E2E_DIR:-/tmp/pot-e2e}"
 E2E_TIMEOUT="${E2E_TIMEOUT:-600}"
+E2E_BACKEND="${E2E_BACKEND:-git}"
 POT_BIN="$REPO_ROOT/target/debug/pot"
 UP_LOG="$E2E_DIR/pot-up.log"
 UP_PID=""
@@ -201,6 +206,7 @@ rm -rf "$E2E_DIR/repos/b"
 cat >"$E2E_DIR/pot.toml" <<EOF
 [stack]
 default_branch = "main"
+worktree_backend = "$E2E_BACKEND"
 
 [repos.a]
 url = "file://$E2E_DIR/src/a"
@@ -234,7 +240,7 @@ cat >"$E2E_DIR/profiles/chat/devenv.nix" <<'NIX'
 }
 NIX
 
-ok "created stack root $E2E_DIR"
+ok "created stack root $E2E_DIR (worktree_backend = $E2E_BACKEND)"
 
 # `pot up` execs devenv, which needs a terminal for its TUI but not for a
 # plain foreground run; the log file below is not a TTY, so switch it off.

@@ -10,13 +10,13 @@ A thread's cost has four layers owned by three different things. Reporting one n
 
 | Phase | Owner | What it includes |
 |---|---|---|
-| `plan` | pot | manifest parse, argv assembly, read-only `wt list` |
+| `plan` | pot | manifest parse, argv assembly, read-only `git worktree list` |
 | `clone` | git + network | canonical clones, once per stack |
-| `worktree` | pot + worktrunk + git | one worktree per repo, branch creation, `.pot/threads/<t>` |
+| `worktree` | pot + git | one worktree per repo, branch creation, `.pot/threads/<t>` |
 | `up` | devenv + the stack | evaluation, Nix, `npm ci`, `cargo build`, process start |
 | `resume` | devenv | restarting a stopped thread |
 | `residency` | the machine | PSS and available memory with K threads up |
-| `worktree-clean` | pot + worktrunk | removing worktrees, branches, project dir |
+| `worktree-clean` | pot + git | removing worktrees, branches, project dir |
 
 `worktree` runs with `POT_DEVENV=/bin/false`, so devenv fails immediately after pot has done its own work. That isolates pot's cost from devenv's. The exit status is 1 by design; the phase asserts that the worktrees exist anyway.
 
@@ -41,13 +41,13 @@ $ bash tests/bench.sh --full             # + up, resume, residency
 $ bash tests/bench.sh --base ~/Projects/stack-agency --keep --json results.json
 ```
 
-`POT_BIN` selects the binary: the repo's release build, then debug, then `pot` on `PATH`. `POT_WT` selects worktrunk; when `wt` is not on `PATH` it falls back to `~/.local/share/pot/wt/bin/wt`.
+`POT_BIN` selects the binary: the repo's release build, then debug, then `pot` on `PATH`. The `copy` phase runs only when the base profile sets `copy_ignored_from`; it times one `pot up` with devenv stubbed, so its time includes creating the worktrees.
 
 The work directory is removed on success and kept on failure. Raw samples are TSV; `--json` writes a document with `meta`, `timing`, and `samples`.
 
 ## Results
 
-One host, one stack, 2026-11-15. Linux 7.2.15-zen1, 32 CPUs, 61,916 MB RAM, 30,957 MB swap, btrfs. pot 0.2.0, worktrunk 0.80.0, devenv 2.4.0, Lix 2.95.4. Nix store warm; five samples.
+One host, one stack, 2026-11-15. Linux 7.2.15-zen1, 32 CPUs, 61,916 MB RAM, 30,957 MB swap, btrfs. pot 0.2.0, which ran worktrees and the seed copy through worktrunk 0.80.0; devenv 2.4.0, Lix 2.95.4. Nix store warm; five samples.
 
 | phase | min | median | max |
 |---|---:|---:|---:|
@@ -77,7 +77,7 @@ What the numbers say:
 
 - **pot's own work is a quarter of a second.** Creating three worktrees, three branches, and the thread project directory takes 252 ms. Plain `git worktree add` takes 82 ms. pot's overhead over a hand-rolled script is about 170 ms per thread.
 - **The setup step was never the bottleneck.** The same thread's build output is 11 GB. `runtime-rs/target` (5.1 GB) and `rig-cli/target` (5.0 GB) are per worktree; `node_modules` (373 MiB) is per worktree.
-- **Copying a seed thread moves the disk cost to zero.** 14.6 GB of build output and dependencies arrive in 0.8 s and cost no measurable disk, because worktrunk reflinks per file on btrfs. This is the feature `copy_ignored_from` exposes. Without a seed thread, that 14.6 GB is duplicated per task until the disk fills.
+- **Copying a seed thread moves the disk cost to zero.** 14.6 GB of build output and dependencies arrive in 0.8 s and cost no measurable disk, because the copy reflinks per file on btrfs (worktrunk's copy at the time; pot's own copy reflinks the same way since 0.5.0). This is the feature `copy_ignored_from` exposes. Without a seed thread, that 14.6 GB is duplicated per task until the disk fills.
 - **Copying does not make a Rust build disappear.** After the copy, a real `pot up` still wrote more than 2 GB and 60,922 files into the thread within 180 s, and relinked both Rust binaries. Cargo keys artifacts by package path, so the same crate in a different worktree is a different package: third-party dependencies survive the copy, the workspace's own crates rebuild. The copy saves the *disk* duplication; it does not save the *compile*.
 - **`node_modules` is the clean win.** The profile skips `npm ci` when `node_modules` exists, so a copied `node_modules` is a real installation skip. That is 373 MiB of the thread and a `npm install` per task.
 - **Clean is honest.** 21 MB reclaimed, zero directories, worktrees, or branches left behind, 1.3 s.
@@ -109,7 +109,7 @@ runtime = craneLib.buildPackage (runtimeArgs // {
 | edit one crate, cargo | 11.4 s | — | — | — |
 | edit one crate, crane | 42.8 s | — | — | — |
 
-- **A new thread costs 3 GB and 40 s with cargo, and 12 MB and 5.4 s with Nix.** The cold Nix build is four minutes, paid once per lockfile and source; every later thread is a store hit because Nix keys derivations on content, not on the worktree path. Cargo cannot do this: its package ID contains the path, which is why the `copy-ignored` experiment still rebuilt.
+- **A new thread costs 3 GB and 40 s with cargo, and 12 MB and 5.4 s with Nix.** The cold Nix build is four minutes, paid once per lockfile and source; every later thread is a store hit because Nix keys derivations on content, not on the worktree path. Cargo cannot do this: its package ID contains the path, which is why the seed-copy experiment still rebuilt.
 - **The edit loop reverses.** After changing one line, cargo rebuilds incrementally in 11 s; crane re-evaluates, rebuilds the changed crate in the sandbox, and relinks in 43 s. Use Nix for the runtime you consume, cargo for the crate you are actively changing.
 - **The store closure is 86 MB** for a stripped release binary, against 3 GB of debug `target/` per thread. The disk argument is settled at this layer too.
 - The runtime started and served from the store path in both crane runs; no `target/` directory exists in either thread.
@@ -164,7 +164,7 @@ The hybrid evaluates the crane output path at run time (`nix eval … .outPath`,
 The benchmark points at the build, not at orchestration and not at disk.
 
 - **Build the runtime with Nix, not cargo, when you consume it rather than change it — and use crane, not crate2nix.** Measured: 3.04 GB and 40 s per thread becomes 12 MB and 5.4 s, with an 86 MB shared closure. The cost is the edit loop (11 s cargo vs 43 s Nix), so keep both profiles if you iterate on the Rust code itself.
-- **Do not copy `target/` for Cargo.** It is 10 GiB of reflinks that Cargo then ignores for the workspace crates. Add it to `step.copy-ignored.exclude` or leave it out of `.worktreeinclude`; copy `node_modules` and the small caches, where the skip is real.
+- **Do not copy `target/` for Cargo.** It is 10 GiB of reflinks that Cargo then ignores for the workspace crates. Add `target/` to the profile's `copy_exclude` or leave it out of `.worktreeinclude`; copy `node_modules` and the small caches, where the skip is real.
 - **A shared `CARGO_TARGET_DIR` is not the fix either.** Cargo's package ID includes the source path, so two worktrees of one repo are two packages with two fingerprint sets. A shared directory would hold both and rebuild both. Nix is the layer that fixes this, because it hashes content.
 - **The 4-5 s evaluation cost is upstream.** `DEVENV_STATE`/`DEVENV_RUNTIME` are derived from `DEVENV_ROOT` and ignored from the environment, and the eval cache is keyed on the root path. Issue text and a patch for `cachix/devenv` are in [upstream/devenv-eval-cache.md](upstream/devenv-eval-cache.md).
 - **Scope the profile.** The honest lever on build time is not building `rig-cli` for a task that touches `agency`. That is a profile decision pot already supports (`[profiles.*] repos`), not a feature.

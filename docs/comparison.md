@@ -197,7 +197,7 @@ worktrunk, workmux, gwq, Conductor, Claude Squad, CCManager, cmux, Vibe Kanban, 
 
 This is the category pot lives in, and the comparison that matters most.
 
-worktrunk is the layer pot builds on: `wt switch --create`, `wt list`, `wt remove`, hooks, `hash_port`, and copy-on-write build caches on APFS, btrfs, and XFS. Everything pot does with worktrees, pot asks worktrunk to do, apart from creation when `worktree_backend = "twig"` moves it to git-twig.
+worktrunk is the layer pot used to build on: `wt switch --create`, `wt list`, `wt remove`, hooks, `hash_port`, and copy-on-write build caches on APFS, btrfs, and XFS. Since 0.5.0 pot manages its thread worktrees with git directly and copies seed files itself, reflinking on the same filesystems; git-twig, linked into pot, creates worktrees when `worktree_backend = "twig"`. The reasons are in [ADR 0001](adr/0001-pot-owns-worktrees-through-git.md).
 
 Good:
 
@@ -221,7 +221,7 @@ Against pot, a worktree orchestrator does not give you:
 - Composition. It knows one repo, so it cannot give you one branch in three repos, one profile over three checkouts, and one process manager for the result.
 - A CI story. `pot ci` runs the same profile from the profile directory with canonical inputs and no overrides. A worktree app has no notion of "the same environment, verification mode."
 - A manifest. pot's repo set, refs, and profiles are one reviewed file; an orchestrator's config is per-repo hooks.
-- Hermetic subprocesses. pot pins `WORKTRUNK_CONFIG_PATH` inside the stack root so a user's global worktrunk config cannot change `pot`'s behaviour, which matters when an agent runs it.
+- Predictable subprocesses. pot passes every worktree path and branch to git explicitly and reads only porcelain output, so a user's aliases or worktree-path settings cannot change where `pot` puts things, which matters when an agent runs it.
 
 repoweave is the closest neighbour and the fair comparison: it has the multi-repo manifest and the cross-repo workweave. It stops at the toolchain pin and leaves the runtime to `devcontainer.json` or `.mise.toml`. pot's bet is that the runtime is the hard part in a multi-repo stack, so pot owns the devenv invocation and nothing else.
 
@@ -295,25 +295,25 @@ Beyond the four pain points that started this (fast setup, multi-component chang
 
 4. **The local loop and CI describe different environments.** Compose plus a CI image, or a devcontainer plus a pipeline. pot has one profile and two modes: `pot up` composes it with per-thread overrides, `pot ci` runs `devenv test` in the profile directory with no overrides. If the profile is wrong, both modes are wrong the same way.
 
-5. **The effective machine state is unknowable.** Symlinks, exported variables, and "which checkout is live" live in someone's shell history. pot keeps no state file; `pot status` derives the truth from the directories that exist plus `wt list --format=json`, so it cannot report a state that is not on disk.
+5. **The effective machine state is unknowable.** Symlinks, exported variables, and "which checkout is live" live in someone's shell history. pot keeps no state file; `pot status` derives the truth from the directories that exist plus `git worktree list` and `git status` porcelain output, so it cannot report a state that is not on disk.
 
 6. **No machine-readable view for agents.** A human table is not an interface. `pot status --json` is one array; `pot doctor --json` is one report; progress goes to stderr and results to stdout; `POT_QUIET` and `POT_NO_TUI` make a log read as text. pot is designed to be driven by an agent, not only by a person.
 
-7. **Preconditions are discovered one failure at a time.** `pot doctor` checks `pot.toml`, `git`, `wt`, devenv 2.4+, Nix with flakes, profile directories, and canonical clones, then names the command that fixes each failure. The failure mode is a list, not a stack trace.
+7. **Preconditions are discovered one failure at a time.** `pot doctor` checks `pot.toml`, git 2.38+, devenv 2.4+, Nix with flakes, profile directories, and canonical clones, then names the command that fixes each failure. The failure mode is a list, not a stack trace.
 
 8. **Half-built state after a failure.** The third repo fails to clone and nobody knows what exists. pot refuses to write any worktree before the profile is valid, reports which repos were materialized, and because state is derived, the next `pot up` resumes instead of replanning.
 
-9. **Cleanup deletes work.** `rm -rf`, `git branch -D`, `docker system prune`. pot refuses to remove a thread with dirty worktrees, commits not on the default branch, or a running process manager. `--force` exists and is explicit. Cleanup also removes the per-thread devenv project, which is the part a `rm -rf` script forgets.
+9. **Cleanup deletes work.** `rm -rf`, `git branch -D`, `docker system prune`. pot refuses to remove a thread with dirty worktrees, commits not yet on the repo's ref, or a running process manager. A branch squash-merged into the ref counts as merged, so cleaning up after an MR lands needs no `--force`. `--force` exists and is explicit. Cleanup also removes the per-thread devenv project, which is the part a `rm -rf` script forgets.
 
 10. **Cleanup leaves the runtime behind.** Worktree removed, dev server alive, port held, database container running. `pot down` stops the thread's manager and keeps the worktrees; `pot clean` refuses while the manager runs. Stop and delete are separate verbs.
 
-11. **Global configuration changes tool behaviour underneath you.** A user's `~/.config/worktrunk/config.toml` can change where worktrees land. pot points `WORKTRUNK_CONFIG_PATH` inside the stack root and passes `--no-hooks`, so an agent's `pot` behaves like CI's `pot`.
+11. **Global configuration changes tool behaviour underneath you.** A tool's user config can change where worktrees land. pot names every worktree path and branch explicitly and parses only git's porcelain output, so an agent's `pot` puts threads where CI's `pot` does.
 
 12. **Cross-cutting artifacts have no home.** Stack scripts, profiles, agent instructions, and compose files end up in whichever product repo was convenient, or in a wiki. pot gives them one: `pot.toml` and `profiles/<name>/` at the stack root, reviewed like code.
 
 13. **N repos × M tasks is a matrix nobody tracks.** `threads/<thread>/<repo>` and `repos/<name>` make it a lookup instead of a convention, and `pot ls` lists the profiles and the threads that exist.
 
-14. **Resuming is a separate feature.** pot resumes a thread whose branch already exists, detected from `wt list --branches`, and verifies the worktree path worktrunk reports against the planned one. The same command creates and resumes.
+14. **Resuming is a separate feature.** pot resumes a thread whose branch already exists, detected from `git show-ref`, and resumes a worktree already registered at the planned path; a worktree on another branch, or the branch checked out elsewhere, stops the run with the path named. The same command creates and resumes.
 
 15. **Onboarding a second machine is a page of instructions.** `pot doctor`, `pot up`. The manifest is the documentation, and `pot clone` can materialize the repo set without starting anything.
 
@@ -326,7 +326,7 @@ Beyond the four pain points that started this (fast setup, multi-component chang
 ## Where pot is the wrong tool
 
 - **Untrusted code.** Threads share your user, home directory, credentials, and Docker daemon. pot is not a sandbox. Put a VM or a sandbox around it.
-- **Atomic cross-repo merge.** pot is explicit: integration is per-repo MRs, and `wt merge` is a non-goal. If you need one reviewable change across repositories, you need a monorepo.
+- **Atomic cross-repo merge.** pot is explicit: integration is per-repo MRs, and a cross-repo merge is a non-goal. If you need one reviewable change across repositories, you need a monorepo.
 - **Review and agent UX.** No diff panel, no chat, no task board, no agent launcher. `wt switch -x claude` and Conductor are better at that, and pot composes with them.
 - **Remote execution and sharing.** No daemon, no multi-machine state, no team dashboard. pot is a local CLI.
 - **Windows.** The stack assumes a Unix-like host and Nix.
@@ -341,7 +341,7 @@ Beyond the four pain points that started this (fast setup, multi-component chang
 
 - pot's own work is **252 ms** for three worktrees and a project directory. Plain `git worktree add` is **82 ms**. The orchestration is fast and it was never the bottleneck.
 - one thread is **11.18 GB**, of which **10.0 GiB** is per-worktree cargo targets and **373 MiB** is per-worktree `node_modules`.
-- a profile that sets `copy_ignored_from` seeds each new thread from a warm one: **14.6 GB** of dependencies and build output arrive in **0.8 s** at **no measurable disk cost**, because worktrunk reflinks on btrfs.
+- a profile that sets `copy_ignored_from` seeds each new thread from a warm one: **14.6 GB** of dependencies and build output arrive in **0.8 s** at **no measurable disk cost**, because the copy reflinks on btrfs.
 - the same copy does **not** remove the Rust compile. Cargo keys artifacts by package path, so the workspace crates rebuild even though their `target/` was copied.
 - building the runtime with Nix instead of cargo does: **3.04 GB and 40 s** per thread becomes **12 MB and 5.4 s**, because Nix hashes content instead of paths. The edit loop reverses (11 s cargo vs 43 s Nix), so the split is Nix for what you consume, cargo for what you change.
 - `pot clean` reclaims **21 MB** in **1.3 s** and leaves **zero** directories, worktrees, or branches.

@@ -65,12 +65,21 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
         ),
     ));
 
-    checks.push(probe(
+    let mut git = probe(
         "git",
         &exec::git_bin(),
-        "install git (needed to clone, fetch, and rebase) or set POT_GIT",
+        "install git (needed for worktrees, clone, fetch, and rebase) or set POT_GIT",
         runner,
-    ));
+    );
+    if git.status == Status::Ok {
+        if let Some(found) = version(&git.detail) {
+            if found < crate::git::MIN_GIT {
+                git.status = Status::Fail;
+                git.detail = format!("{}; {}", git.detail, crate::git::min_git_hint());
+            }
+        }
+    }
+    checks.push(git);
     let mut devenv = probe("devenv", &exec::devenv_bin(), &exec::devenv_hint(), runner);
     if devenv.status == Status::Ok {
         if let Some((major, minor)) = version(&devenv.detail) {
@@ -163,6 +172,18 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
                 ),
             ));
         }
+    }
+
+    let leftover = m.root.join(".pot/worktrunk.toml");
+    if leftover.exists() {
+        checks.push(Check {
+            name: "worktrunk".to_string(),
+            status: Status::Warn,
+            detail: format!(
+                "{} is left over from worktrunk; pot no longer reads it, so delete it",
+                leftover.display()
+            ),
+        });
     }
 
     let failed = checks.iter().filter(|c| c.status == Status::Fail).count();

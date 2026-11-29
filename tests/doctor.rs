@@ -109,3 +109,45 @@ fn doctor_json_is_one_machine_readable_report() {
     assert_eq!(value["failed"], 0);
     assert!(value["checks"].as_array().expect("checks array").len() >= 5);
 }
+
+#[test]
+fn doctor_refuses_a_git_older_than_2_38() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["doctor"])
+        .env("GIT_VERSION", "git version 2.37.1")
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "doctor: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FAIL  git"), "{stdout}");
+    assert!(stdout.contains("git 2.38 or newer"), "{stdout}");
+}
+
+#[test]
+fn doctor_accepts_git_2_38() {
+    let stack = Stack::new();
+
+    let out = stack
+        .pot(&["doctor"])
+        .env("GIT_VERSION", "git version 2.38.0")
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "doctor: {:?}", out.status);
+}
+
+#[test]
+fn doctor_warns_about_a_leftover_worktrunk_config() {
+    let stack = Stack::new();
+    std::fs::write(stack.root().join(".pot/worktrunk.toml"), "").expect("write");
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+
+    assert!(out.status.success(), "a warning is not a failure");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("warn  worktrunk"), "{stdout}");
+    assert!(stdout.contains("worktrunk.toml"), "{stdout}");
+}
