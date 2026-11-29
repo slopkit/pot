@@ -41,4 +41,3 @@ build:
     - nix build .#cram
     - ./result/bin/pot --version
     - ./result/bin/devenv --version
-    - ./result/bin/wt --version

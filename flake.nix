@@ -65,10 +65,9 @@
           paths = [
             potStatic
             pkgs.devenv
-            pkgs.worktrunk
           ];
           meta = {
-            description = "pot, devenv, and worktrunk in one self-extracting binary";
+            description = "pot and devenv in one self-extracting binary";
             mainProgram = "pot";
           };
         };
@@ -86,7 +85,6 @@
             rustc
             rustfmt
             clippy
-            worktrunk
             curl
             jq
             git

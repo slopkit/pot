@@ -143,11 +143,6 @@ pub fn non_interactive(cmd: Cmd) -> Cmd {
     }
 }
 
-/// The worktrunk executable: `POT_WT`, else `wt`.
-pub fn wt_bin() -> String {
-    std::env::var("POT_WT").unwrap_or_else(|_| "wt".to_string())
-}
-
 /// The command that runs git-twig: `POT_TWIG` when set (tests point it at a
 /// fake), else this pot executable with its hidden `__twig` subcommand, which
 /// links git-twig as a library.
@@ -196,10 +191,6 @@ pub fn require(program: &str, hint: &str) -> Result<()> {
     bail!("`{program}` is not executable\nhint: {hint}")
 }
 
-pub fn require_wt() -> Result<()> {
-    require(&wt_bin(), &wt_hint())
-}
-
 pub fn require_devenv() -> Result<()> {
     require(&devenv_bin(), &devenv_hint())
 }
@@ -209,17 +200,6 @@ pub fn require_git() -> Result<()> {
         &git_bin(),
         "install git (pot uses it to clone, fetch, and rebase) or set POT_GIT",
     )
-}
-
-/// The fixing command for a missing `wt`.
-pub fn wt_hint() -> String {
-    if cram_artifact() {
-        "the pot artifact bundles worktrunk but `wt` is not on the PATH it \
-         built; reinstall the artifact or set POT_WT"
-            .to_string()
-    } else {
-        "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT".to_string()
-    }
 }
 
 /// The fixing command for a missing `devenv`.

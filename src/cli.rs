@@ -39,7 +39,7 @@ pub enum Command {
         #[arg(long)]
         base: Option<String>,
         /// Print the commands without cloning, writing worktrees, or starting
-        /// devenv. Still reads `wt list` to choose create or resume
+        /// devenv. Still reads `git worktree list` to choose create or resume
         #[arg(long = "dry-run")]
         dry_run: bool,
     },

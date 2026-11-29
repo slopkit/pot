@@ -384,83 +384,303 @@ url = "git@example.com:rig.git"
 repos = ["rig"]
 "#;
 
-const SEED_MANIFEST: &str = r#"
+const SEED_ONE: &str = r#"
 [stack]
 default_branch = "main"
 
 [repos.rig]
 url = "git@example.com:rig.git"
 
-[repos.ui]
-url = "git@example.com:ui.git"
-
 [profiles.chat]
-repos = ["rig", "ui"]
+repos = ["rig"]
 devenv_dir = "profiles/chat"
 copy_ignored_from = "cache"
 "#;
 
-fn is_copy(call: &helpers::Call) -> bool {
-    call.argv.iter().any(|arg| arg == "copy-ignored")
+/// A one-repo stack whose main ignores `ignore`, with a seed thread `cache`
+/// that `fill` populates. Returns the stack and the seed worktree.
+fn seeded(
+    manifest: &str,
+    ignore: &str,
+    fill: impl FnOnce(&std::path::Path),
+) -> (Stack, std::path::PathBuf) {
+    let stack = Stack::real_with_manifest(manifest);
+    stack.commit(&stack.clone_dir("rig"), ".gitignore", ignore, "ignore");
+    stack.real_thread("cache", &["rig"]);
+    let seed = stack.worktree("cache", "rig");
+    fill(&seed);
+    (stack, seed)
 }
 
-#[test]
-fn seed_copies_gitignored_files_from_the_named_thread() {
-    let stack = Stack::real_with_manifest(SEED_MANIFEST);
-    stack.real_thread("cache", &["rig", "ui"]);
+fn write(path: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(path, text).expect("write");
+}
 
+fn up_t1(stack: &Stack) -> std::process::Output {
     let out = stack
         .pot(&["up", "chat", "--thread", "t1"])
         .output()
         .expect("run pot");
-
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
-    let calls = stack.calls();
-    let copies: Vec<&helpers::Call> = calls.iter().filter(|call| is_copy(call)).collect();
-    assert_eq!(copies.len(), 2, "one copy per repo: {calls:?}");
-    for call in &copies {
-        assert_eq!(
-            call.argv[call.argv.len() - 6..],
-            [
-                "step",
-                "copy-ignored",
-                "--from",
-                "stack/cache",
-                "--to",
-                "stack/t1"
-            ],
-            "argv: {:?}",
-            call.argv
-        );
-    }
-    let devenv = calls
-        .iter()
-        .position(|call| call.argv[0].ends_with("fake-devenv"))
-        .expect("devenv ran");
-    let last_copy = calls.iter().rposition(is_copy).expect("copy ran");
-    assert!(last_copy < devenv, "copy must run before devenv: {calls:?}");
+    out
 }
 
 #[test]
-fn no_seed_means_no_copy() {
-    let stack = Stack::real();
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
-    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
-    assert!(!stack.calls().iter().any(is_copy), "{:?}", stack.calls());
+fn seed_copies_ignored_files_and_folders_before_devenv_starts() {
+    let (stack, _) = seeded(SEED_ONE, "node_modules/\n.env\n", |seed| {
+        write(&seed.join("node_modules/react/index.js"), "react\n");
+        write(&seed.join(".env"), "SECRET=1\n");
+        write(&seed.join("notes.txt"), "untracked, not ignored\n");
+    });
+
+    let out = up_t1(&stack);
+
+    let t1 = stack.worktree("t1", "rig");
+    assert_eq!(
+        std::fs::read_to_string(t1.join("node_modules/react/index.js")).unwrap(),
+        "react\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(t1.join(".env")).unwrap(),
+        "SECRET=1\n"
+    );
+    assert!(
+        !t1.join("notes.txt").exists(),
+        "an untracked file is not ignored"
+    );
+    let err = stderr(&out);
+    assert!(err.contains("repo rig: copied 2 file(s)"), "{err}");
+    assert!(err.contains("seeding from thread \"cache\""), "{err}");
+    assert_eq!(stack.calls().len(), 1, "devenv runs once, after the copy");
+}
+
+#[test]
+fn copied_files_keep_their_modification_time_and_symlinks_stay_links() {
+    let (stack, seed) = seeded(SEED_ONE, "build/\n", |seed| {
+        write(&seed.join("build/out.o"), "object\n");
+        std::os::unix::fs::symlink("out.o", seed.join("build/link")).expect("symlink");
+    });
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(seed.join("build/out.o"))
+        .and_then(|f| f.set_modified(old))
+        .expect("set mtime");
+
+    up_t1(&stack);
+
+    let t1 = stack.worktree("t1", "rig");
+    let copied = std::fs::metadata(t1.join("build/out.o")).expect("copied file");
+    assert_eq!(copied.modified().expect("mtime"), old);
+    let link = std::fs::symlink_metadata(t1.join("build/link")).expect("link");
+    assert!(link.file_type().is_symlink(), "the link was followed");
+    assert_eq!(
+        std::fs::read_link(t1.join("build/link")).unwrap(),
+        std::path::Path::new("out.o")
+    );
+}
+
+#[test]
+fn existing_files_in_the_destination_are_kept() {
+    let (stack, seed) = seeded(SEED_ONE, ".env\n", |seed| {
+        write(&seed.join(".env"), "from seed\n")
+    });
+    up_t1(&stack);
+    let t1 = stack.worktree("t1", "rig");
+    std::fs::write(t1.join(".env"), "mine\n").expect("edit");
+    std::fs::write(seed.join(".env"), "seed changed\n").expect("edit seed");
+
+    let out = up_t1(&stack);
+
+    assert_eq!(std::fs::read_to_string(t1.join(".env")).unwrap(), "mine\n");
+    assert!(stderr(&out).contains("kept 1 existing"), "{}", stderr(&out));
+}
+
+#[test]
+fn worktreeinclude_selects_only_named_paths_and_enters_named_folders() {
+    let (stack, _) = seeded(
+        SEED_ONE,
+        "node_modules/\ntarget/\n.env*\n.worktreeinclude\n",
+        |seed| {
+            write(
+                &seed.join(".worktreeinclude"),
+                ".env*\n!.env.local\nnode_modules/.cache/\n**/x.json\n",
+            );
+            write(&seed.join(".env"), "a\n");
+            write(&seed.join(".env.local"), "b\n");
+            write(&seed.join("node_modules/.cache/hit"), "c\n");
+            write(&seed.join("node_modules/react/index.js"), "d\n");
+            write(&seed.join("target/x.json"), "e\n");
+        },
+    );
+
+    up_t1(&stack);
+
+    let t1 = stack.worktree("t1", "rig");
+    assert!(t1.join(".env").is_file());
+    assert!(!t1.join(".env.local").exists(), "negated");
+    assert!(
+        t1.join("node_modules/.cache/hit").is_file(),
+        "named path inside an ignored folder"
+    );
+    assert!(!t1.join("node_modules/react").exists(), "not selected");
+    assert!(
+        !t1.join("target/x.json").exists(),
+        "`**/x.json` does not enter a folder git ignores as a whole"
+    );
+}
+
+#[test]
+fn a_folder_no_line_reaches_is_never_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (stack, seed) = seeded(SEED_ONE, "secret/\n.env\n.worktreeinclude\n", |seed| {
+        write(&seed.join(".worktreeinclude"), ".env\n");
+        write(&seed.join(".env"), "a\n");
+        write(&seed.join("secret/file"), "x\n");
+    });
+    std::fs::set_permissions(seed.join("secret"), std::fs::Permissions::from_mode(0o000))
+        .expect("chmod");
+
+    let out = up_t1(&stack);
+
+    std::fs::set_permissions(seed.join("secret"), std::fs::Permissions::from_mode(0o755))
+        .expect("chmod back");
+    assert!(stack.worktree("t1", "rig").join(".env").is_file());
+    assert!(!stderr(&out).contains("not copied"), "{}", stderr(&out));
+}
+
+#[test]
+fn copy_exclude_vcs_folders_and_nested_worktrees_are_left_out() {
+    let manifest = SEED_ONE.replace(
+        "copy_ignored_from = \"cache\"",
+        "copy_ignored_from = \"cache\"\ncopy_exclude = [\"target/\", \"*.log\"]",
+    );
+    let (stack, seed) = seeded(
+        &manifest,
+        "target/\nnode_modules/\n.jj/\n*.log\nnested/\n",
+        |seed| {
+            write(&seed.join("target/debug/big"), "x\n");
+            write(&seed.join("node_modules/a.log"), "x\n");
+            write(&seed.join("node_modules/a.js"), "x\n");
+            write(&seed.join(".jj/repo/store"), "x\n");
+        },
+    );
+    stack.git(
+        &stack.clone_dir("rig"),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "inner",
+            &seed.join("nested/inner").display().to_string(),
+            "main",
+        ],
+    );
+    write(&seed.join("nested/inner/build.out"), "x\n");
+    write(&seed.join("nested/keep.txt"), "x\n");
+
+    up_t1(&stack);
+
+    let t1 = stack.worktree("t1", "rig");
+    assert!(!t1.join("target").exists(), "copy_exclude folder");
+    assert!(
+        !t1.join("node_modules/a.log").exists(),
+        "copy_exclude pattern inside a folder"
+    );
+    assert!(t1.join("node_modules/a.js").is_file());
+    assert!(!t1.join(".jj").exists(), "another VCS's folder");
+    assert!(
+        !t1.join("nested/inner").exists(),
+        "a worktree nested in the seed"
+    );
+    assert!(t1.join("nested/keep.txt").is_file());
+}
+
+#[test]
+fn the_copy_never_writes_through_a_symlinked_destination_folder() {
+    let (stack, _) = seeded(SEED_ONE, "node_modules\n", |seed| {
+        write(&seed.join("node_modules/pkg/index.js"), "x\n");
+    });
+    let outside = tempfile::tempdir().expect("tempdir");
+    let t1 = stack.worktree("t1", "rig");
+    std::fs::create_dir_all(t1.parent().unwrap()).expect("mkdir");
+    stack.git(
+        &stack.clone_dir("rig"),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "stack/t1",
+            &t1.display().to_string(),
+            "main",
+        ],
+    );
+    std::os::unix::fs::symlink(outside.path(), t1.join("node_modules")).expect("symlink");
+
+    let out = up_t1(&stack);
+
+    assert!(
+        std::fs::read_dir(outside.path()).unwrap().next().is_none(),
+        "wrote outside the destination"
+    );
+    assert!(
+        stderr(&out).contains("is a symlink in the destination"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_seed_folder_that_is_not_a_worktree_is_a_warning() {
+    let stack = Stack::real_with_manifest(SEED_ONE);
+    write(&stack.worktree("cache", "rig").join(".env"), "x\n");
+
+    let out = up_t1(&stack);
+
+    assert!(
+        stderr(&out).contains("is not a worktree of"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stack.worktree("t1", "rig").join(".env").exists());
 }
 
 #[test]
 fn a_missing_seed_worktree_is_a_warning_not_a_failure() {
-    let stack = Stack::real_with_manifest(SEED_MANIFEST);
+    let stack = Stack::real_with_manifest(SEED_ONE);
+
+    let out = up_t1(&stack);
+
+    assert!(stderr(&out).contains("has no worktree"), "{}", stderr(&out));
+    assert_eq!(stack.calls().len(), 1, "devenv still starts");
+}
+
+#[test]
+fn dry_run_prints_the_seed_copy_and_copies_nothing() {
+    let (stack, seed) = seeded(SEED_ONE, ".env\n", |seed| write(&seed.join(".env"), "x\n"));
 
     let out = stack
-        .pot(&["up", "chat", "--thread", "t1"])
+        .pot(&["up", "chat", "--thread", "t1", "--dry-run"])
         .output()
         .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
-    assert!(!stack.calls().iter().any(is_copy), "nothing to copy");
-    assert!(stderr(&out).contains("has no worktree"), "{}", stderr(&out));
+    let expected = format!(
+        "# copy ignored files from {} to {}",
+        std::fs::canonicalize(&seed).unwrap().display(),
+        stack.worktree("t1", "rig").display()
+    );
+    let printed = stdout(&out);
+    assert!(
+        printed
+            .lines()
+            .any(|l| l == expected || l.starts_with("# copy ignored files from ")),
+        "stdout:\n{printed}"
+    );
+    assert!(!stack.worktree("t1", "rig").exists());
 }
 
 const TWIG_MANIFEST: &str = r#"

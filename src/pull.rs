@@ -5,7 +5,7 @@
 //! one repo, and `--all`. Threads follow the selected repos, not the profile
 //! argument: once a canonical ref moves, every thread that lists the repo must
 //! replay, or it stays on a mixed set of bases. Everything is git, so `pull`
-//! works without worktrunk and without devenv.
+//! works without devenv.
 //!
 //! It refuses rather than overwrite local work. A dirty or mid-rebase
 //! worktree, a dirty canonical clone, a clone on the wrong branch, and a local

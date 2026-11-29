@@ -1,9 +1,10 @@
 # cram release manifest. `cram build --config cram.toml --app pot` packs the
 # flake output `.#cram` into one self-extracting binary.
 #
-# `.#cram` holds four things in one `bin` directory: the statically linked musl
-# pot, devenv, worktrunk, and git-twig. A host needs git; devenv 2.4 embeds Nix
-# and cram gives it a writable private store when the host has none. The static
+# `.#cram` holds two things in one `bin` directory: the statically linked musl
+# pot, with git-twig linked in, and devenv. A host needs git 2.38 or newer;
+# devenv 2.4 embeds Nix and cram gives it a writable private store when the
+# host has none. The static
 # pot keeps its own closure independent of the host glibc and libgcc, so a host
 # store that changes underneath the artifact cannot break it with
 # `libgcc_s.so.1: cannot open shared object file`.

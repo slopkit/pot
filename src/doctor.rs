@@ -71,7 +71,6 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
         "install git (needed to clone, fetch, and rebase) or set POT_GIT",
         runner,
     ));
-    checks.push(probe("wt", &exec::wt_bin(), &exec::wt_hint(), runner));
     let mut devenv = probe("devenv", &exec::devenv_bin(), &exec::devenv_hint(), runner);
     if devenv.status == Status::Ok {
         if let Some((major, minor)) = version(&devenv.detail) {

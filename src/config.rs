@@ -66,8 +66,11 @@ pub struct Profile {
     pub repos: Vec<String>,
     pub devenv_dir: PathBuf,
     /// Optional thread whose worktrees seed new threads of this profile with
-    /// gitignored files (`wt step copy-ignored`).
+    /// gitignored files.
     pub copy_ignored_from: Option<String>,
+    /// Gitignore-syntax patterns, relative to each repo root, that the seed
+    /// copy leaves out.
+    pub copy_exclude: Vec<String>,
 }
 
 impl Manifest {
@@ -79,7 +82,7 @@ impl Manifest {
             return Err(ConfigError::MissingManifest { path: missing }.into());
         }
         // Canonicalize once here: every derived path (thread dirs, worktree
-        // paths) is compared with worktrunk's absolute paths, so a symlinked
+        // paths) is compared with git's absolute worktree paths, so a symlinked
         // or `..`-containing root must not survive into the manifest.
         let root = fs::canonicalize(&requested)
             .with_context(|| format!("cannot resolve {}", requested.display()))?;
@@ -209,12 +212,29 @@ impl Manifest {
                 }
                 other => other,
             };
+            let copy_exclude = raw_profile.copy_exclude.unwrap_or_default();
+            if !copy_exclude.is_empty() && copy_ignored_from.is_none() {
+                return Err(invalid(
+                    &path,
+                    format!(
+                        "profile '{name}' sets copy_exclude without copy_ignored_from; \
+                         copy_exclude only narrows the seed copy"
+                    ),
+                ));
+            }
+            if let Err(detail) = check_patterns(&copy_exclude) {
+                return Err(invalid(
+                    &path,
+                    format!("profile '{name}' copy_exclude: {detail}"),
+                ));
+            }
             profiles.insert(
                 name,
                 Profile {
                     repos: raw_profile.repos,
                     devenv_dir: root.join(devenv_text),
                     copy_ignored_from,
+                    copy_exclude,
                 },
             );
         }
@@ -281,6 +301,7 @@ impl Manifest {
             name: name.to_string(),
             devenv_dir: profile.devenv_dir.clone(),
             copy_ignored_from: profile.copy_ignored_from.clone(),
+            copy_exclude: profile.copy_exclude.clone(),
             repos,
         })
     }
@@ -294,6 +315,21 @@ pub fn is_plain_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// Reject a pattern list the gitignore matcher cannot build, naming the
+/// pattern.
+fn check_patterns(patterns: &[String]) -> std::result::Result<(), String> {
+    for pattern in patterns {
+        if pattern.trim().is_empty() {
+            return Err("patterns must not be empty".to_string());
+        }
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("/");
+        if let Err(err) = builder.add_line(None, pattern) {
+            return Err(format!("invalid pattern {pattern:?}: {err}"));
+        }
+    }
+    Ok(())
 }
 
 /// True when `text` is a relative path that stays below the manifest root.
@@ -323,6 +359,7 @@ pub struct Resolved {
     pub name: String,
     pub devenv_dir: PathBuf,
     pub copy_ignored_from: Option<String>,
+    pub copy_exclude: Vec<String>,
     pub repos: Vec<ResolvedRepo>,
 }
 
@@ -527,4 +564,5 @@ struct RawProfile {
     repos: Vec<String>,
     devenv_dir: Option<String>,
     copy_ignored_from: Option<String>,
+    copy_exclude: Option<Vec<String>>,
 }

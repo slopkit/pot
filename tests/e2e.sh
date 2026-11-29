@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real end-to-end test: two throwaway git repos, real `wt`, real `devenv`.
+# Real end-to-end test: two throwaway git repos, real `git`, real `devenv`.
 #
 # Not part of `cargo test`. Run from anywhere:
 #
@@ -21,10 +21,10 @@ UP_PID=""
 STOPPED=0
 
 # Keep the run hermetic: no inherited executable overrides.
-unset POT_WT POT_DEVENV POT_ROOT
+unset POT_GIT POT_TWIG POT_DEVENV POT_ROOT
 
 missing=()
-for tool in wt devenv curl; do
+for tool in git devenv curl; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -298,7 +298,7 @@ done
 ok "aweb serves HTTP on :$port_a"
 ok "bweb serves HTTP on :$port_b"
 
-# The status table is derived from the same real worktrunk state.
+# The status table is derived from the same real git state.
 run "pot status e2e lists both repos" \
   env POT_ROOT="$E2E_DIR" "$POT_BIN" status e2e
 status_out="$LAST_OUT"

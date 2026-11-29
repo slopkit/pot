@@ -12,6 +12,7 @@ use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::git;
 use crate::plan::{self, ThreadPlan, Worktree};
 use crate::progress::Progress;
+use crate::seed;
 
 /// Materialize every worktree of the thread, then exec `devenv … up`.
 ///
@@ -45,9 +46,6 @@ pub fn up(
     let mut materialized: Vec<&Worktree> = Vec::new();
 
     exec::require_git()?;
-    if plan.seed.is_some() {
-        exec::require_wt()?;
-    }
     if !dry_run {
         exec::require_devenv()?;
         require_profile(&plan)?;
@@ -251,10 +249,10 @@ pub fn up(
 
 /// Copy one repo's gitignored files from the seed thread into this thread.
 ///
-/// The seed's branch is read from its worktree path rather than assumed to be
-/// `stack/<seed>`, because a thread can be created with `--branch`. A missing
-/// seed worktree, an unreadable listing, or a failed copy is a warning: the
-/// thread still starts, just cold.
+/// The source is `threads/<seed>/<repo>`, used only when the repo's canonical
+/// clone registers it as a worktree. A missing or foreign seed folder, an
+/// unreadable listing, or a failed copy is a warning: the thread still starts,
+/// just cold.
 #[allow(clippy::too_many_arguments)]
 fn seed_from(
     plan: &ThreadPlan,
@@ -267,91 +265,113 @@ fn seed_from(
     runner: &dyn Runner,
 ) -> Result<()> {
     progress.phase(index, total, format!("seeding from thread \"{seed}\""));
-    let wt = exec::wt_bin();
 
     for worktree in &plan.worktrees {
-        if !clone::is_git_checkout(&worktree.clone) {
+        let skip = |why: String| {
             progress.warn(format!(
-                "repo {}: no canonical clone, skipping the copy from thread {seed}",
+                "repo {}: {why}; the thread starts without the seed's files",
                 worktree.repo
+            ))
+        };
+        if !clone::is_git_checkout(&worktree.clone) {
+            skip(format!("no canonical clone to check thread {seed} against"));
+            continue;
+        }
+        let Some(source) = seed_worktree_path(worktree, seed) else {
+            skip(format!(
+                "cannot derive the seed path from {}",
+                worktree.path.display()
+            ));
+            continue;
+        };
+        if !source.is_dir() {
+            skip(format!(
+                "thread {seed} has no worktree at {}",
+                source.display()
             ));
             continue;
         }
 
         let list = Cmd::new(git::worktree_list_argv(git_bin, &worktree.clone));
-        let output = match progress.run(
+        let entries = match progress.run(
             runner,
             &list,
             format!("repo {}: looking for thread {seed}", worktree.repo),
         ) {
-            Ok(output) if output.success() => output,
+            Ok(output) if output.success() => git::parse_worktree_list(&output.stdout),
             Ok(output) => {
-                progress.warn(format!(
-                    "repo {}: cannot list worktrees (exit {}); skipping the copy from thread {seed}",
-                    worktree.repo, output.status
+                skip(format!("cannot list worktrees (exit {})", output.status));
+                continue;
+            }
+            Err(err) => {
+                skip(format!("cannot list worktrees ({err:#})"));
+                continue;
+            }
+        };
+        if git::worktree_at(&entries, &source).is_none() {
+            skip(format!(
+                "{} is not a worktree of {}",
+                source.display(),
+                worktree.clone.display()
+            ));
+            continue;
+        }
+
+        if dry_run {
+            println!(
+                "# copy ignored files from {} to {}",
+                exec::shell_quote(&source.display().to_string()),
+                exec::shell_quote(&worktree.path.display().to_string())
+            );
+            continue;
+        }
+
+        let ignored = Cmd::new(git::ignored_argv(git_bin, &source));
+        let candidates = match progress.run(
+            runner,
+            &ignored,
+            format!(
+                "repo {}: listing ignored files in thread {seed}",
+                worktree.repo
+            ),
+        ) {
+            Ok(output) if output.success() => git::parse_ignored(&output.stdout),
+            Ok(output) => {
+                skip(format!(
+                    "`{}` exited {}\n{}",
+                    ignored.display(),
+                    output.status,
+                    output.stderr_tail(10)
                 ));
                 continue;
             }
             Err(err) => {
-                progress.warn(format!(
-                    "repo {}: cannot list worktrees ({err:#}); skipping the copy from thread {seed}",
-                    worktree.repo
-                ));
+                skip(format!("cannot list ignored files ({err:#})"));
                 continue;
             }
         };
 
-        let Some(seed_path) = seed_worktree_path(worktree, seed) else {
-            progress.warn(format!(
-                "repo {}: cannot derive the seed path from {}; skipping the copy",
-                worktree.repo,
-                worktree.path.display()
-            ));
-            continue;
+        let paths: Vec<std::path::PathBuf> = entries.iter().map(|e| e.path.clone()).collect();
+        let filter = match seed::Filter::new(&source, &paths, &plan.copy_exclude) {
+            Ok(filter) => filter,
+            Err(err) => {
+                skip(format!("{err:#}"));
+                continue;
+            }
         };
-
-        let entries = git::parse_worktree_list(&output.stdout);
-        let Some(from) = git::worktree_at(&entries, &seed_path).and_then(|e| e.branch.clone())
-        else {
-            progress.warn(format!(
-                "repo {}: thread {seed} has no worktree on a branch at {}; skipping the copy",
-                worktree.repo,
-                seed_path.display()
-            ));
-            continue;
-        };
-
-        let copy = Cmd::new(argv::copy_ignored_argv(
-            &wt,
-            &worktree.clone,
-            &from,
-            &plan.branch,
-        ));
-        if dry_run {
-            println!("{}", exec::shell_join(&copy.argv));
-            continue;
-        }
-
         progress.info(format!(
-            "repo {}: copying gitignored files from {} to {}",
-            worktree.repo, from, plan.branch
+            "repo {}: copying ignored files from {}",
+            worktree.repo,
+            source.display()
         ));
-        match progress.run(
-            runner,
-            &copy,
-            format!("repo {}: copying gitignored files", worktree.repo),
-        ) {
-            Ok(output) if output.success() => {}
-            Ok(output) => progress.warn(format!(
-                "repo {}: copy-ignored exited {}; the thread starts without the shared files\n{}",
-                worktree.repo,
-                output.status,
-                output.stderr_tail(10)
-            )),
-            Err(err) => progress.warn(format!(
-                "repo {}: copy-ignored could not run: {err:#}",
-                worktree.repo
-            )),
+        match seed::copy(&source, &worktree.path, &candidates, &filter) {
+            Ok(report) => {
+                progress.info(format!("repo {}: {}", worktree.repo, report.summary()));
+                for error in &report.errors {
+                    progress.warn(format!("repo {}: not copied: {error}", worktree.repo));
+                }
+            }
+            Err(err) => skip(format!("{err:#}")),
         }
     }
 

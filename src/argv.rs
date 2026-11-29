@@ -6,27 +6,6 @@ use std::path::Path;
 
 use crate::plan::{ThreadPlan, Worktree};
 
-/// `wt -C <clone> step copy-ignored --from <seed> --to <thread>`
-///
-/// Copies one repo's gitignored files from the seed thread's worktree into the
-/// new thread's worktree. Worktrunk reflinks where the filesystem supports it,
-/// so a multi-GB `target/` costs no extra disk; elsewhere it is a full copy.
-/// Both ends are named branches, so the call does not depend on the current
-/// directory and never picks up worktrunk's "current worktree" default.
-pub fn copy_ignored_argv(wt: &str, clone: &Path, from: &str, to: &str) -> Vec<String> {
-    vec![
-        wt.to_string(),
-        "-C".to_string(),
-        clone.display().to_string(),
-        "step".to_string(),
-        "copy-ignored".to_string(),
-        "--from".to_string(),
-        from.to_string(),
-        "--to".to_string(),
-        to.to_string(),
-    ]
-}
-
 /// `<twig> new -b <branch> <path> <base>` for a new branch, or
 /// `<twig> new <path> <branch>` to check out an existing one, where `<twig>`
 /// is `pot __twig` (or `POT_TWIG`).

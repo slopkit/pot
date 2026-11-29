@@ -27,6 +27,7 @@ fn sample_plan() -> pot::plan::ThreadPlan {
         devenv_dir: PathBuf::from("/r/envs/chat"),
         project_dir: PathBuf::from("/r/.pot/threads/t1"),
         seed: None,
+        copy_exclude: Vec::new(),
         worktrees: vec![
             Worktree {
                 repo: "rig".to_string(),
@@ -297,27 +298,6 @@ fn a_thread_cannot_seed_itself() {
         err.to_string()
             .contains("cannot be its own copy_ignored_from seed"),
         "err: {err}"
-    );
-}
-
-#[test]
-fn copy_ignored_argv_names_both_branches() {
-    let argv =
-        pot::argv::copy_ignored_argv("wt", Path::new("/r/repos/rig"), "stack/cache", "stack/t1");
-
-    assert_eq!(
-        argv,
-        vec![
-            "wt",
-            "-C",
-            "/r/repos/rig",
-            "step",
-            "copy-ignored",
-            "--from",
-            "stack/cache",
-            "--to",
-            "stack/t1",
-        ]
     );
 }
 

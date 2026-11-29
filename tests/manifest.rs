@@ -378,6 +378,45 @@ fn invalid_copy_ignored_from_is_a_config_error() {
     assert!(err.to_string().contains("copy_ignored_from"), "err: {err}");
 }
 
+#[test]
+fn copy_exclude_is_kept_on_the_resolved_profile() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let m = manifest_in(
+        dir.path(),
+        "copy_ignored_from = \"cache\"\ncopy_exclude = [\"target/\", \"*.log\"]",
+    )
+    .expect("parses");
+
+    assert_eq!(
+        m.profile("chat").expect("profile").copy_exclude,
+        vec!["target/".to_string(), "*.log".to_string()]
+    );
+}
+
+#[test]
+fn copy_exclude_without_a_seed_is_a_config_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = manifest_in(dir.path(), "copy_exclude = [\"target/\"]").expect_err("no seed");
+
+    assert!(
+        err.to_string()
+            .contains("copy_exclude without copy_ignored_from"),
+        "err: {err}"
+    );
+}
+
+#[test]
+fn an_invalid_copy_exclude_pattern_is_a_config_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = manifest_in(
+        dir.path(),
+        "copy_ignored_from = \"cache\"\ncopy_exclude = [\"{a\"]",
+    )
+    .expect_err("bad glob");
+
+    assert!(err.to_string().contains("copy_exclude"), "err: {err}");
+}
+
 fn manifest_with_stack(dir: &std::path::Path, stack_body: &str) -> anyhow::Result<Manifest> {
     let text = format!(
         r#"

@@ -1,4 +1,4 @@
-//! Fake `devenv`, `git`, `wt` and twig binaries, and a throwaway stack root.
+//! Fake `devenv`, `git` and twig binaries, and a throwaway stack root.
 //!
 //! Each fake appends its argv to `$ARGV_LOG`, one argument per line, then a
 //! `CWD=<dir>` line, then `---`. Behaviour comes from `$FIXTURE_JSON`,
@@ -36,8 +36,7 @@ if [ "${1:-}" = "--version" ]; then
   case "$(basename "$0")" in
     *devenv*) printf '%s\n' "${DEVENV_VERSION:-devenv 2.4.0 (x86_64-linux)}" ;;
     *twig*)   printf '%s\n' "${TWIG_VERSION:-git-twig 0.5.0}" ;;
-    *git*)    printf '%s\n' "${GIT_VERSION:-git version 2.50.0}" ;;
-    *)        printf '%s\n' "${WT_VERSION:-wt 0.81.0}" ;;
+    *)        printf '%s\n' "${GIT_VERSION:-git version 2.50.0}" ;;
   esac
   exit 0
 fi
@@ -195,7 +194,6 @@ pub struct Call {
 pub struct Stack {
     dir: TempDir,
     pub log: PathBuf,
-    pub wt: PathBuf,
     pub devenv: PathBuf,
     pub git: PathBuf,
     pub twig: PathBuf,
@@ -256,7 +254,6 @@ impl Stack {
                     .expect("create fake canonical clone");
             }
         }
-        let wt = write_script(dir.path(), "fake-wt");
         let devenv = write_script(dir.path(), "fake-devenv");
         let git = write_script(dir.path(), "fake-git");
         let twig = write_script(dir.path(), "fake-twig");
@@ -264,7 +261,6 @@ impl Stack {
         Stack {
             dir,
             log,
-            wt,
             devenv,
             git,
             twig,
@@ -364,8 +360,7 @@ impl Stack {
     }
 
     /// Create `threads/<thread>/<repo>` for each repo, with a `.git` marker so
-    /// the worktree checks in `pull` see a checkout. Other commands derive the
-    /// state from worktrunk fixtures and ignore the marker.
+    /// the worktree checks in `pull` see a checkout.
     pub fn thread(&self, thread: &str, repos: &[&str]) {
         for repo in repos {
             fs::create_dir_all(
@@ -407,7 +402,6 @@ impl Stack {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pot"));
         cmd.args(args)
             .current_dir(self.root())
-            .env("POT_WT", &self.wt)
             .env("POT_DEVENV", &self.devenv)
             .env("POT_GIT", &self.git)
             .env("POT_TWIG", &self.twig)
@@ -416,7 +410,6 @@ impl Stack {
             .env_remove("POT_QUIET")
             .env_remove("POT_NO_TUI")
             .env_remove("DEVENV_VERSION")
-            .env_remove("WT_VERSION")
             .env_remove("TWIG_VERSION")
             .env_remove("GIT_VERSION")
             .env_remove("FIXTURE_JSON")
