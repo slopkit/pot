@@ -106,7 +106,7 @@ fn clone(git: &str, url: &str, target: &Path) -> Vec<String> {
     ]
 }
 
-/// The git calls only, in order. The devenv running check and worktrunk never
+/// The git calls only, in order. The devenv running check does not
 /// run in these tests, so this is the pull's own command sequence.
 fn git_calls(stack: &Stack) -> Vec<Vec<String>> {
     let git = stack.git.display().to_string();
@@ -1104,13 +1104,12 @@ fn a_dry_run_prints_the_clone_and_checkout_for_a_missing_clone() {
 }
 
 #[test]
-fn pull_works_without_worktrunk_or_devenv() {
+fn pull_works_without_devenv() {
     let stack = Stack::new();
     chat_thread(&stack);
 
     let out = stack
         .pot(&["pull", "chat"])
-        .env("POT_WT", stack.root().join("no-wt"))
         .env("POT_DEVENV", stack.root().join("no-devenv"))
         .output()
         .expect("run pot");

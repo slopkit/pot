@@ -1,24 +1,22 @@
-//! A thread's state, derived from the directories on disk and
-//! `wt list --format=json`.
+//! A thread's state, derived from the directories on disk and git.
 //!
 //! There is no worktree state file: a thread is the directories under
 //! `threads/`, and each repo's branch, dirtiness and divergence come from
-//! worktrunk. The profile marker under `.pot` is only there to find the
+//! the canonical clone's worktree list and the worktree itself. The profile marker under `.pot` is only there to find the
 //! profile for a running per-thread devenv project. `status` prints these
 //! rows; `clean` decides from them.
 
 use std::fs;
-use std::path::{Component, PathBuf};
+use std::path::Component;
 
 use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::argv;
 use crate::clone;
 use crate::config::{is_plain_name, ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
+use crate::git;
 use crate::progress::Progress;
-use crate::wt;
 
 /// One repo's state inside a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -94,14 +92,17 @@ pub fn names(m: &Manifest, thread: Option<&str>) -> Result<Vec<String>> {
 }
 
 /// One row per manifest repo that has a directory in the thread.
+///
+/// A directory that the repo's canonical clone does not list as a worktree
+/// gets no row; `clean` reports it as a stray. Ahead and behind are measured
+/// against the repo's ref in the canonical clone (see the glossary).
 pub fn rows(
     m: &Manifest,
     thread: &str,
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<Vec<Row>> {
-    let wt = exec::wt_bin();
-    let config = m.root.join(".pot/worktrunk.toml");
+    let git_bin = exec::git_bin();
     let thread_dir = m.root.join("threads").join(thread);
     let mut rows = Vec::new();
 
@@ -119,128 +120,55 @@ pub fn rows(
             );
         }
 
-        let cmd = Cmd::new(argv::list_argv(&wt, &entry.clone, false))
-            .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string());
-        let output = progress.run(runner, &cmd, format!("repo {repo}: reading worktree state"))?;
+        let context = || format!("repo '{repo}' in thread '{thread}'");
+        let list = Cmd::new(git::worktree_list_argv(&git_bin, &entry.clone));
+        let output = progress.run(
+            runner,
+            &list,
+            format!("repo {repo}: reading worktree state"),
+        )?;
         if !output.success() {
             bail!(
-                "`{}` for repo '{repo}' in thread '{thread}' exited {}\n{}",
-                cmd.display(),
+                "`{}` for {} exited {}\n{}",
+                list.display(),
+                context(),
                 output.status,
                 output.stderr_tail(20)
             );
         }
-
-        wt::require_list_schema(
-            &output.stdout,
-            &format!("repo '{repo}' in thread '{thread}'"),
-        )?;
-
-        let list: List = serde_json::from_str(&output.stdout).with_context(|| {
-            format!("cannot parse `wt list` output for repo '{repo}' in thread '{thread}'")
-        })?;
-
-        let Some(item) = list.items.into_iter().find(|item| {
-            item.worktree_path()
-                .map(|reported| fs::canonicalize(&reported).unwrap_or(reported) == path)
-                .unwrap_or(false)
-        }) else {
+        let worktrees = git::parse_worktree_list(&output.stdout);
+        let Some(worktree) = git::worktree_at(&worktrees, &path) else {
             continue;
         };
 
-        let changes = item.changes();
-        let dirty = changes.staged
-            || changes.modified
-            || changes.untracked
-            || changes.renamed
-            || changes.deleted
-            || changes.conflicted.unwrap_or(false);
-        let branch = item.branch.clone().unwrap_or_else(|| "-".to_string());
-        let (ahead, behind) = (item.ahead(), item.behind());
+        let changes = git::changes(runner, &git_bin, &path).with_context(context)?;
+        let (ahead, behind) = match worktree.head.as_deref() {
+            Some(head) => {
+                let base = git::resolve_base(runner, &git_bin, &entry.clone, &entry.base_ref)
+                    .with_context(context)?;
+                (
+                    git::ahead(runner, &git_bin, &entry.clone, &base, head)
+                        .with_context(context)?,
+                    git::behind(runner, &git_bin, &entry.clone, &base, head)
+                        .with_context(context)?,
+                )
+            }
+            None => (0, 0),
+        };
         rows.push(Row {
             thread: thread.to_string(),
             repo: repo.clone(),
-            branch,
+            branch: worktree.branch.clone().unwrap_or_else(|| "-".to_string()),
             path: path.display().to_string(),
             modified: changes.modified,
             untracked: changes.untracked,
             ahead,
             behind,
-            dirty,
+            dirty: changes.dirty(),
         });
     }
 
     Ok(rows)
-}
-
-#[derive(Debug, Deserialize)]
-struct List {
-    items: Vec<Item>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Item {
-    branch: Option<String>,
-    worktree: Option<Worktree>,
-    default_branch: Option<DefaultBranch>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Worktree {
-    path: String,
-    changes: Option<Changes>,
-}
-
-#[derive(Debug, Default, Deserialize, Clone)]
-struct Changes {
-    #[serde(default)]
-    staged: bool,
-    #[serde(default)]
-    modified: bool,
-    #[serde(default)]
-    untracked: bool,
-    #[serde(default)]
-    renamed: bool,
-    #[serde(default)]
-    deleted: bool,
-    #[serde(default)]
-    conflicted: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DefaultBranch {
-    ahead: Option<i64>,
-    behind: Option<i64>,
-}
-
-impl Item {
-    fn worktree_path(&self) -> Option<PathBuf> {
-        self.worktree
-            .as_ref()
-            .map(|worktree| PathBuf::from(&worktree.path))
-    }
-
-    fn changes(&self) -> Changes {
-        self.worktree
-            .as_ref()
-            .and_then(|worktree| worktree.changes.as_ref())
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    fn ahead(&self) -> i64 {
-        self.default_branch
-            .as_ref()
-            .and_then(|branch| branch.ahead)
-            .unwrap_or(0)
-    }
-
-    fn behind(&self) -> i64 {
-        self.default_branch
-            .as_ref()
-            .and_then(|branch| branch.behind)
-            .unwrap_or(0)
-    }
 }
 
 /// Refuse to work on a thread whose per-thread devenv process manager is still

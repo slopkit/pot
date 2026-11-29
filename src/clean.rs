@@ -7,19 +7,21 @@ use std::fs;
 
 use anyhow::{bail, Context, Result};
 
-use crate::argv;
+use crate::clone;
 use crate::config::{is_plain_name, ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
+use crate::git;
 use crate::progress::Progress;
 use crate::thread;
 
 /// Remove every worktree of the thread, then `threads/<thread>`.
 ///
 /// Dirty worktrees are refused unless `force` is set: nothing is removed and
-/// the message names every dirty repo. Directories with no matching worktrunk
-/// row are refused too, because pot cannot check them for local changes. With
-/// `dry_run`, print the remove commands and the directory that would be
-/// deleted, and change nothing.
+/// the message names every dirty repo. Directories that are not a registered
+/// worktree are refused too, because pot cannot check them for local changes.
+/// A registered worktree whose directory is already gone is pruned; its branch
+/// is kept, because pot cannot inspect it. With `dry_run`, print the commands
+/// and the directory that would be deleted, and change nothing.
 pub fn clean(
     m: &Manifest,
     thread: &str,
@@ -35,7 +37,7 @@ pub fn clean(
         .into());
     }
     thread::names(m, Some(thread))?;
-    exec::require_wt()?;
+    exec::require_git()?;
     thread::ensure_not_running(m, thread, "cleaning", progress, runner)?;
 
     let thread_dir = m.root.join("threads").join(thread);
@@ -55,9 +57,9 @@ pub fn clean(
         );
     }
 
-    // A clean worktree can still hold commits that are not on the default
-    // branch. worktrunk's --force-delete would delete that branch, so refuse
-    // until the caller says --force.
+    // A clean worktree can still hold commits that are not on the repo's ref.
+    // `branch -D` would delete them, so refuse until the caller says --force.
+    // A branch whose work is already merged (a squash merge) is Ahead 0.
     let unmerged: Vec<&str> = rows
         .iter()
         .filter(|row| row.ahead > 0)
@@ -65,7 +67,7 @@ pub fn clean(
         .collect();
     if !unmerged.is_empty() && !force {
         bail!(
-            "thread '{thread}' has commits not on the default branch: {}; nothing removed (use --force)",
+            "thread '{thread}' has commits not on the repo's ref: {}; nothing removed (use --force)",
             unmerged.join(", ")
         );
     }
@@ -73,31 +75,46 @@ pub fn clean(
     let strays = stray_directories(&thread_dir, &rows)?;
     if !strays.is_empty() && !force {
         bail!(
-            "thread '{thread}' has directories with no worktree row: {}; nothing removed (use --force)",
+            "thread '{thread}' has directories that are not worktrees of their repo: {}; nothing removed (use --force)",
             strays.join(", ")
         );
     }
 
-    let wt = exec::wt_bin();
-    let config = m.root.join(".pot/worktrunk.toml");
-    let mut commands = Vec::with_capacity(rows.len());
+    let git_bin = exec::git_bin();
+    let mut commands: Vec<(&str, String, Cmd)> = Vec::new();
     for row in &rows {
         let Some(repo) = m.repos.get(&row.repo) else {
             continue;
         };
-        // A detached worktree has no branch name; worktrunk also accepts the
-        // worktree path.
-        let target = if row.branch == "-" {
-            row.path.clone()
-        } else {
-            row.branch.clone()
-        };
+        let path = std::path::Path::new(&row.path);
         commands.push((
             row.repo.as_str(),
-            row.branch.clone(),
-            Cmd::new(argv::remove_argv_for(&wt, &repo.clone, &target))
-                .with_env("WORKTRUNK_CONFIG_PATH", config.display().to_string()),
+            format!("removing worktree {}", row.path),
+            Cmd::new(git::worktree_remove_argv(&git_bin, &repo.clone, path)),
         ));
+        // A detached worktree has no branch to delete.
+        if row.branch != "-" {
+            commands.push((
+                row.repo.as_str(),
+                format!("deleting branch {}", row.branch),
+                Cmd::new(git::branch_delete_argv(&git_bin, &repo.clone, &row.branch)),
+            ));
+        }
+    }
+    for (name, repo) in &m.repos {
+        let path = thread_dir.join(name);
+        if path.exists() || !clone::is_git_checkout(&repo.clone) {
+            continue;
+        }
+        let entries = git::worktrees(runner, &git_bin, &repo.clone)
+            .with_context(|| format!("cannot list the worktrees of repo '{name}'"))?;
+        if entries.iter().any(|entry| entry.path == path) {
+            commands.push((
+                name.as_str(),
+                format!("pruning the missing worktree {}", path.display()),
+                Cmd::new(git::worktree_prune_argv(&git_bin, &repo.clone)),
+            ));
+        }
     }
 
     if dry_run {
@@ -118,11 +135,8 @@ pub fn clean(
     }
 
     let mut removed: Vec<&str> = Vec::with_capacity(commands.len());
-    for (repo, branch, cmd) in &commands {
-        progress.info(format!(
-            "repo {repo}: removing worktree and branch {branch}"
-        ));
-        let output = match progress.run(runner, cmd, format!("repo {repo}: removing worktree")) {
+    for (repo, action, cmd) in &commands {
+        let output = match progress.run(runner, cmd, format!("repo {repo}: {action}")) {
             Ok(output) => output,
             Err(err) => bail!(
                 "`{}` could not run: {err:#}\nremoved: {}",
@@ -145,7 +159,9 @@ pub fn clean(
                 summarize(&removed)
             );
         }
-        removed.push(repo);
+        if !removed.contains(repo) {
+            removed.push(repo);
+        }
     }
 
     fs::remove_dir_all(&thread_dir)
@@ -155,14 +171,14 @@ pub fn clean(
             .with_context(|| format!("cannot remove {}", project_dir.display()))?;
     }
     progress.info(format!(
-        "thread {thread}: removed ({} worktree(s))",
+        "thread {thread}: removed ({} repo(s))",
         removed.len()
     ));
     Ok(())
 }
 
-/// Subdirectories of the thread that no worktrunk row covers: a repo dropped
-/// from the manifest, or a worktree worktrunk no longer knows.
+/// Subdirectories of the thread that no row covers: a repo dropped from the
+/// manifest, or a directory its canonical clone does not list as a worktree.
 fn stray_directories(thread_dir: &std::path::Path, rows: &[thread::Row]) -> Result<Vec<String>> {
     let mut strays = Vec::new();
     for entry in

@@ -143,14 +143,15 @@ pub fn non_interactive(cmd: Cmd) -> Cmd {
     }
 }
 
-/// The worktrunk executable: `POT_WT`, else `wt`.
-pub fn wt_bin() -> String {
-    std::env::var("POT_WT").unwrap_or_else(|_| "wt".to_string())
-}
-
-/// The git-twig executable: `POT_TWIG`, else `git-twig`.
-pub fn twig_bin() -> String {
-    std::env::var("POT_TWIG").unwrap_or_else(|_| "git-twig".to_string())
+/// The command that runs git-twig: `POT_TWIG` when set (tests point it at a
+/// fake), else this pot executable with its hidden `__twig` subcommand, which
+/// links git-twig as a library.
+pub fn twig_cmd() -> Result<Vec<String>> {
+    if let Ok(program) = std::env::var("POT_TWIG") {
+        return Ok(vec![program]);
+    }
+    let exe = std::env::current_exe().context("cannot find the pot executable to run twig")?;
+    Ok(vec![exe.display().to_string(), "__twig".to_string()])
 }
 
 /// The devenv executable: `POT_DEVENV`, else `devenv`.
@@ -164,9 +165,8 @@ pub fn git_bin() -> String {
     std::env::var("POT_GIT").unwrap_or_else(|_| "git".to_string())
 }
 
-/// True when pot runs from a cram artifact, which bundles devenv, worktrunk,
-/// and git-twig. A missing bundled tool then points at the artifact, not at a
-/// package manager.
+/// True when pot runs from a cram artifact, which bundles devenv. A missing
+/// bundled tool then points at the artifact, not at a package manager.
 pub fn cram_artifact() -> bool {
     std::env::var_os("CRAM_SELF").is_some()
 }
@@ -191,14 +191,6 @@ pub fn require(program: &str, hint: &str) -> Result<()> {
     bail!("`{program}` is not executable\nhint: {hint}")
 }
 
-pub fn require_wt() -> Result<()> {
-    require(&wt_bin(), &wt_hint())
-}
-
-pub fn require_twig() -> Result<()> {
-    require(&twig_bin(), &twig_hint())
-}
-
 pub fn require_devenv() -> Result<()> {
     require(&devenv_bin(), &devenv_hint())
 }
@@ -208,28 +200,6 @@ pub fn require_git() -> Result<()> {
         &git_bin(),
         "install git (pot uses it to clone, fetch, and rebase) or set POT_GIT",
     )
-}
-
-/// The fixing command for a missing `wt`.
-pub fn wt_hint() -> String {
-    if cram_artifact() {
-        "the pot artifact bundles worktrunk but `wt` is not on the PATH it \
-         built; reinstall the artifact or set POT_WT"
-            .to_string()
-    } else {
-        "install worktrunk (e.g. `nix profile add nixpkgs#worktrunk`) or set POT_WT".to_string()
-    }
-}
-
-/// The fixing command for a missing `git-twig`.
-pub fn twig_hint() -> String {
-    if cram_artifact() {
-        "the pot artifact bundles git-twig but `git-twig` is not on the PATH it \
-         built; reinstall the artifact or set POT_TWIG"
-            .to_string()
-    } else {
-        "install git-twig (e.g. `cargo install git-twig --locked`) or set POT_TWIG".to_string()
-    }
 }
 
 /// The fixing command for a missing `devenv`.

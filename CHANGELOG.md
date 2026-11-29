@@ -2,6 +2,51 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-29
+
+### Changed
+
+- pot manages thread worktrees with git directly instead of worktrunk.
+  `pot up` creates and resumes them with `git worktree add`, `pot status`
+  reads `git worktree list` and `git status` porcelain output, and
+  `pot clean` removes them with `git worktree remove` and `git branch -D`.
+  pot needs git 2.38 or newer. See
+  [ADR 0001](docs/adr/0001-pot-owns-worktrees-through-git.md).
+- `[stack].worktree_backend` takes `"git"` (the default) or `"twig"`.
+  `"worktrunk"` still works as an alias for `"git"` and prints a deprecation
+  warning; it will be removed at 1.0.
+- A thread branch whose work is already on the repo's ref counts as merged,
+  including after a squash or rebase merge, so `pot clean` removes it
+  without `--force`. `ahead` counts only the commits whose work is not on
+  the ref yet, and shows 0 for a merged branch.
+- `pot clean` prunes a registered worktree whose directory is gone instead
+  of refusing it, and keeps that worktree's branch.
+- The seed copy (`copy_ignored_from`) is pot's own. It copies from
+  `threads/<seed>/<repo>`, which must be a registered worktree of the same
+  clone, and narrows the copy with the seed's `.worktreeinclude`. It
+  reflinks where the filesystem supports it, keeps existing files, recreates
+  symlinks, keeps modification times, and never writes through a symlinked
+  destination folder. Folders of other version control systems and worktrees
+  nested in the seed are never copied.
+- git-twig 0.6.0 is linked into pot and runs as `pot __twig`, so the twig
+  backend needs no separate install.
+- Linux and WSL2 are supported; macOS should work but is untested.
+
+### Added
+
+- `[profiles.<name>] copy_exclude = [...]`: gitignore patterns the seed copy
+  never copies, in every repo of the profile. It is an error without
+  `copy_ignored_from`.
+- `pot doctor` fails on a git older than 2.38 and warns about a leftover
+  `.pot/worktrunk.toml`.
+
+### Removed
+
+- worktrunk is no longer used or bundled. The cram artifact carries `pot`
+  and devenv; `POT_WT` is gone.
+- The separate `git-twig` executable is no longer bundled or probed by
+  `pot doctor`.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added
@@ -134,6 +179,7 @@ The released artifact is now self-contained apart from `git` and Nix.
 - `pot status` no longer loses the thread name in JSON output.
 - Manifest parse errors exit 2 with the file name.
 
+[0.5.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.4.0...pot-v0.5.0
 [0.4.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.3.1...pot-v0.4.0
 [0.3.1]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.2.0...pot-v0.3.1
 [0.3.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.2.0...pot-v0.3.0

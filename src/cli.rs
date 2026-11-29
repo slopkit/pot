@@ -39,7 +39,7 @@ pub enum Command {
         #[arg(long)]
         base: Option<String>,
         /// Print the commands without cloning, writing worktrees, or starting
-        /// devenv. Still reads `wt list` to choose create or resume
+        /// devenv. Still reads `git worktree list` to choose create or resume
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
@@ -97,7 +97,7 @@ pub enum Command {
     },
     /// Check this host and stack before the first `pot up`
     ///
-    /// Read-only. Checks pot.toml, git, wt, devenv 2.4 or newer, profile
+    /// Read-only. Checks pot.toml, git 2.38 or newer, devenv 2.4 or newer, profile
     /// directories, and canonical clones. Names the command that fixes each
     /// failure.
     Doctor {
@@ -120,7 +120,7 @@ pub enum Command {
     /// clone to `origin/<ref>`, then rebases every thread worktree that lists a
     /// selected repo onto it. Refuses dirty or mid-rebase worktrees, a dirty
     /// canonical clone, a clone on another branch, and a local ref with
-    /// commits not on its origin. Uses git only; worktrunk is not needed.
+    /// commits not on its origin.
     Pull {
         /// Profile declared in pot.toml. Default: open the picker
         profile: Option<String>,
@@ -136,4 +136,15 @@ pub enum Command {
     },
     /// List profiles and threads
     Ls,
+    /// Run the bundled git-twig: `pot __twig new …` is `git twig new …`
+    ///
+    /// Internal. `pot up` with `worktree_backend = "twig"` runs pot itself
+    /// with this subcommand, so twig's output reaches pot's progress display
+    /// like any other child.
+    #[command(name = "__twig", hide = true)]
+    Twig {
+        /// Arguments for git-twig, unchanged
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
 }

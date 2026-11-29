@@ -24,7 +24,6 @@ fn ci_runs_devenv_test_in_the_profile_dir_without_overrides() {
         calls[0].cwd,
         root.join("profiles/chat").display().to_string()
     );
-    assert_eq!(calls[0].worktrunk_config, "", "devenv got the wt config");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! `pot status`: print a thread's rows, derived from the directories on disk
-//! and `wt list --format=json`.
+//! and git's worktree list and status.
 
 use std::io::{self, Write};
 

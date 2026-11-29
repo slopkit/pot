@@ -18,12 +18,12 @@
 #   clone     canonical clones from the manifest URLs, into an empty work dir.
 #   worktree  clones present -> one worktree per repo + the thread project
 #             directory, with devenv stubbed (`POT_DEVENV` exits 1). This is
-#             the part pot itself owns: git, worktrunk, directory layout.
+#             the part pot itself owns: git worktrees, directory layout.
 #             Also times `pot clean` and checks what it leaves behind.
 #   manual    plain `git worktree add` per repo: the no-pot control.
-#   copy      `wt step copy-ignored` from a warm thread in the base stack into
-#             a temporary thread. Reports apparent bytes (du) and real bytes
-#             (df delta), which differ by exactly the reflink saving.
+#   copy      pot's seed copy (`copy_ignored_from`) from a warm thread in the
+#             base stack into a temporary thread. Reports apparent bytes (du)
+#             and real bytes (df delta), which differ by the reflink saving.
 #   up        real `pot up` to the first ready process and to all ready ports.
 #             Dominated by devenv evaluation and the stack's own builds.
 #   resume    `pot up` on an existing, stopped thread.
@@ -38,8 +38,7 @@
 # Output: a markdown table on stdout, raw samples in TSV, and JSON under the
 # work dir. The work dir is removed on success and kept on failure.
 #
-# Overrides: POT_BIN (default: repo build, else `pot` on PATH), POT_WT
-# (default: `wt` on PATH, else ~/.local/share/pot/wt/bin/wt), BENCH_BASE,
+# Overrides: POT_BIN (default: repo build, else `pot` on PATH), BENCH_BASE,
 # BENCH_PROFILE, BENCH_WORK, BENCH_SAMPLES, BENCH_THREADS, BENCH_MIN_AVAIL_MB.
 
 set -uo pipefail
@@ -157,19 +156,12 @@ if [ -z "$POT_BIN" ]; then
 fi
 [ -n "$POT_BIN" ] && [ -x "$POT_BIN" ] || die "no pot binary (build it or set POT_BIN)"
 
-if [ -z "${POT_WT:-}" ]; then
-  if type -P wt >/dev/null 2>&1; then POT_WT="$(type -P wt)"
-  elif [ -x "$HOME/.local/share/pot/wt/bin/wt" ]; then POT_WT="$HOME/.local/share/pot/wt/bin/wt"
-  fi
-fi
-[ -n "${POT_WT:-}" ] && [ -x "$POT_WT" ] || die "no worktrunk binary (set POT_WT)"
-
 for tool in devenv curl jq git du df ps; do
   command -v "$tool" >/dev/null 2>&1 || die "missing from PATH: $tool"
 done
 
-export POT_WT POT_QUIET=1 DEVENV_TUI=false
-unset POT_DEVENV POT_ROOT
+export POT_QUIET=1 DEVENV_TUI=false
+unset POT_DEVENV POT_ROOT POT_GIT POT_TWIG
 
 rm -rf "$WORK"
 mkdir -p "$WORK/stack/profiles" "$WORK/logs"
@@ -212,7 +204,7 @@ trap cleanup EXIT
 {
   printf 'pot\t%s\n' "$("$POT_BIN" --version 2>&1 | head -1)"
   printf 'pot_path\t%s\n' "$POT_BIN"
-  printf 'wt\t%s\n' "$("$POT_WT" --version 2>&1 | head -1)"
+  printf 'git\t%s\n' "$(git --version 2>&1 | head -1)"
   printf 'devenv\t%s\n' "$(devenv --version 2>&1 | head -1)"
   printf 'nix\t%s\n' "$(nix --version 2>&1 | head -1)"
   printf 'host\t%s\n' "$(uname -srm)"
@@ -226,7 +218,7 @@ trap cleanup EXIT
 } >"$WORK/meta.tsv"
 
 log "bench: $BASE ($PROFILE) -> $WORK"
-log "bench: $("$POT_BIN" --version 2>&1 | head -1) | $("$POT_WT" --version 2>&1 | head -1) | $(devenv --version 2>&1 | head -1)"
+log "bench: $("$POT_BIN" --version 2>&1 | head -1) | $(git --version 2>&1 | head -1) | $(devenv --version 2>&1 | head -1)"
 
 # --- prepare: a stack copy, with local remotes by default ------------------
 
@@ -260,7 +252,7 @@ prepare_stack() {
   mv "$tmp" "$WORK/stack/pot.toml"
 }
 
-# The stack copy needs canonical clones before `plan` can call `wt list`.
+# The stack copy needs canonical clones before `plan` can call `git worktree list`.
 warm_clones() {
   ( cd "$WORK/stack" && pot clone "$PROFILE" >"$WORK/logs/clone-warm.log" 2>&1 ) ||
     die "warm clone failed (see logs/clone-warm.log)"
@@ -387,44 +379,37 @@ phase_manual() {
 
 # --- copy: seed a thread from an existing warm thread ----------------------
 # Runs against the base stack, because that is where a warm worktree lives.
-# It creates one temporary thread with devenv stubbed, copies each repo's
-# gitignored files into it, measures time and disk, then removes it.
+# The profile's `copy_ignored_from` names the seed thread. One `pot up` with
+# devenv stubbed creates a temporary thread and copies each repo's ignored
+# files into it; pot reports what it copied per repo. Time covers the whole
+# up (worktree creation plus copy); disk is measured per repo, then removed.
 
 phase_copy() {
-  local seed repo from before avail_a avail_b t0 t1 apparent real
-  seed="${SEED:-}"
+  local seed repo avail_a avail_b t0 t1 apparent real line
+  seed="$( cd "$BASE" && "$POT_BIN" up "$PROFILE" --thread bench-copy --dry-run 2>/dev/null |
+    sed -n 's|^# copy ignored files from .*/threads/\([^/]*\)/[^/]* to .*|\1|p' | head -1 )"
   if [ -z "$seed" ]; then
-    seed="$(ls -1dt "$BASE"/threads/*/ 2>/dev/null | head -1 | xargs -r basename)"
-  fi
-  if [ -z "$seed" ] || [ ! -d "$BASE/threads/$seed" ]; then
-    log "skip: copy (no thread in $BASE to seed from; pass --seed)"
+    log "skip: copy (profile $PROFILE sets no copy_ignored_from)"
     return 0
   fi
+  [ -z "${SEED:-}" ] || [ "$SEED" = "$seed" ] ||
+    log "copy: --seed $SEED ignored; the profile seeds from $seed"
   log "copy: seed thread $seed in $BASE"
 
   BASE_THREAD="bench-copy"
-  ( cd "$BASE" && env POT_DEVENV=/bin/false "$POT_BIN" up "$PROFILE"       --thread "$BASE_THREAD" >"$WORK/logs/base-copy-up.log" 2>&1 ) || true
+  avail_a="$(avail_b "$BASE")"
+  t0="$(now_ms)"
+  ( cd "$BASE" && env -u POT_QUIET POT_DEVENV=/bin/false "$POT_BIN" up "$PROFILE" \
+      --thread "$BASE_THREAD" >"$WORK/logs/base-copy-up.log" 2>&1 ) || true
+  t1="$(now_ms)"
+  avail_b="$(avail_b "$BASE")"
   [ -d "$BASE/threads/$BASE_THREAD" ] || die "copy phase could not create a thread in $BASE"
+  real=$((avail_a - avail_b))
 
   for repo in $(ls "$BASE/threads/$BASE_THREAD"); do
-    from="$( cd "$BASE" && "$POT_WT" -C "repos/$repo" list --format=json 2>/dev/null |
-      jq -r --arg p "$BASE/threads/$seed/$repo" '
-        .items[] | select((.worktree.path // .path) == $p) | .branch' | head -1 )"
-    if [ -z "$from" ] || [ "$from" = "null" ]; then
-      log "copy: repo $repo has no worktree for thread $seed, skipping"
-      continue
-    fi
-    before="$(du_b "$BASE/threads/$BASE_THREAD/$repo")"
-    avail_a="$(avail_b "$BASE")"
-    t0="$(now_ms)"
-    ( cd "$BASE" && "$POT_WT" -C "repos/$repo" step copy-ignored         --from "$from" --to "stack/$BASE_THREAD" >"$WORK/logs/copy-$repo.log" 2>&1 ) ||
-      log "copy: repo $repo failed (see logs/copy-$repo.log)"
-    t1="$(now_ms)"
     apparent="$(du_b "$BASE/threads/$BASE_THREAD/$repo")"
-    avail_b="$(avail_b "$BASE")"
-    real=$((avail_a - avail_b))
-    emit copy "$repo" "$((t1 - t0))" "$((apparent - before))" \
-      "from=$from real_bytes=$real"
+    line="$(grep -o "repo $repo: copied [^;]*" "$WORK/logs/base-copy-up.log" | head -1)"
+    emit copy "$repo" "$((t1 - t0))" "$apparent" "from=$seed real_bytes=$real ${line// /_}"
   done
 
   ( cd "$BASE" && pot clean "$BASE_THREAD" --force >/dev/null 2>&1 ) || true
@@ -560,7 +545,7 @@ report() {
     "$(awk -F'\t' '$1=="work_fs"{print $2}' "$WORK/meta.tsv")"
   printf 'Versions: %s | %s | %s\n' \
     "$(awk -F'\t' '$1=="pot"{print $2}' "$WORK/meta.tsv")" \
-    "$(awk -F'\t' '$1=="wt"{print $2}' "$WORK/meta.tsv")" \
+    "$(awk -F'\t' '$1=="git"{print $2}' "$WORK/meta.tsv")" \
     "$(awk -F'\t' '$1=="devenv"{print $2}' "$WORK/meta.tsv")"
   printf '\nRaw samples: %s%s\n' "$RAW" "$([ "$KEEP" -eq 1 ] && echo '' || echo ' (removed; pass --keep)')"
 }

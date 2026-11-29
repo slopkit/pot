@@ -1,6 +1,6 @@
 [package]
 name = "pot"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.99"
 description = "Per-thread workspaces and devenv composition for multi-repo stacks"
@@ -11,9 +11,16 @@ readme = "README.md"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+git-twig = "=0.6.0"
+ignore = "0.4"
+reflink-copy = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+
+# git-twig 0.6.0 does not compile for musl; see vendor/git-twig/POT-PATCH.md.
+[patch.crates-io]
+git-twig = { path = "vendor/git-twig" }

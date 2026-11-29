@@ -6,35 +6,36 @@
 
 pot runs a stack of repositories as one devenv environment, with a separate branch and worktree per task. A task is a thread: one branch in every repo, one worktree per repo under `threads/<thread>/`, and its own devenv project under `.pot/threads/<thread>/`. Threads do not share a process manager, ports, or `.devenv` state, so two tasks can run at the same time.
 
-pot owns the stack manifest and the thread layout. It calls `devenv` for environments and processes, and worktrunk (`wt`) for worktrees and branches. With `worktree_backend = "twig"`, git-twig creates the worktrees and worktrunk still checks, lists, and removes them.
+pot owns the stack manifest, the thread layout, and the thread worktrees. It calls `devenv` for environments and processes, and `git` for worktrees and branches. With `worktree_backend = "twig"`, git-twig, which is linked into pot, creates the worktrees; git still checks, lists, and removes them.
 
 ## Requirements
 
-- `git`
-- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs worktrunk (`wt`), devenv 2.4 or newer, and, for the twig backend, git-twig on `PATH`.
+- `git` 2.38 or newer (`pot clean` and `pot status` use `git merge-tree --write-tree`)
+- Linux or WSL2. macOS should work but is untested. Native Windows is not supported; run pot inside WSL2, with the stack on the Linux filesystem rather than under `/mnt/c`.
+- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs devenv 2.4 or newer on `PATH`.
 
-The released `pot` artifact is a cram binary that carries `pot`, devenv 2.4 or newer, worktrunk, and git-twig. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
+The released `pot` artifact is a cram binary that carries `pot` (with git-twig linked in) and devenv 2.4 or newer. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
 
 devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
 
-`pot doctor` checks these tools (git-twig only when `worktree_backend = "twig"`), the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
+`pot doctor` checks these tools and the git version, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
 
 ## Build
 
 From a checkout, with Nix installed:
 
 ```console
-$ nix build .#pot              # pot only; uses devenv and wt from PATH
-$ nix build .#cram             # the release bundle: pot + devenv + worktrunk + git-twig
+$ nix build .#pot              # pot only; uses devenv from PATH
+$ nix build .#cram             # the release bundle: pot + devenv
 $ ./result/bin/pot --version
-pot 0.4.0
+pot 0.5.0
 ```
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
 
-A release tag looks like `pot-v0.4.0`. Its version must match the `version` in `Cargo.toml` and `cram.toml`. The test stage fails when either file disagrees, so a tagged build cannot ship under the wrong version.
+A release tag looks like `pot-v0.5.0`. Its version must match the `version` in `Cargo.toml` and `cram.toml`. The test stage fails when either file disagrees, so a tagged build cannot ship under the wrong version.
 
-Building with cargo outside Nix needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides a Rust that meets that minimum, plus `wt`, `curl`, `jq`, and `git`, but not `devenv`. `bash tests/e2e.sh` needs `wt`, `devenv`, and `curl` on `PATH` and exits 0 with `skip: missing from PATH: devenv` without them; `devenv shell` has all three. `cargo test --locked` runs the suite in either shell, and from `devenv shell` `bash tests/e2e.sh` runs the end-to-end script against real `wt` and `devenv`.
+Building with cargo outside Nix needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides a Rust that meets that minimum, plus `curl`, `jq`, and `git`, but not `devenv`. `bash tests/e2e.sh` needs `git`, `devenv`, and `curl` on `PATH` and exits 0 with `skip: missing from PATH: devenv` without them; `devenv shell` has all three. `cargo test --locked` runs the suite in either shell, and from `devenv shell` `bash tests/e2e.sh` runs the end-to-end script against real `git` and `devenv`.
 
 ## Write a manifest
 
@@ -43,7 +44,7 @@ Create `pot.toml` at the stack root:
 ```toml
 [stack]
 default_branch = "main"
-worktree_backend = "worktrunk"   # or "twig"; optional
+worktree_backend = "git"   # or "twig"; optional
 
 [repos.api]
 url = "git@example.com:api.git"
@@ -55,23 +56,26 @@ url = "git@example.com:web.git"
 repos = ["api", "web"]
 devenv_dir = "profiles/chat"
 copy_ignored_from = "cache"   # optional
+copy_exclude = ["target/"]    # optional, needs copy_ignored_from
 ```
 
 `profiles/chat` holds the profile's `devenv.nix` and `devenv.yaml`. `pot up` refuses to write worktrees when the directory or `devenv.nix` is missing.
 
 Defaults:
 
-- `worktree_backend` is `worktrunk`; set it to `twig` to create worktrees with
-  copy-on-write from a nearby checkout. Worktrunk still lists, reports, and
-  removes them, so `status` and `clean` do not change. `POT_TWIG` overrides the
-  executable, which defaults to `git-twig`.
+- `worktree_backend` is `git`; set it to `twig` to create worktrees with
+  copy-on-write from a nearby checkout. git still lists, reports, and removes
+  them, so `status` and `clean` do not change. `"worktrunk"` is still accepted
+  as an alias for `git`, with a warning, until 1.0.
 - `clone` is `repos/<name>`, relative to the stack root.
 - `ref` is `[stack].default_branch`.
 - `devenv_dir` is `profiles/<profile>`.
 
 pot keeps a canonical clone of each repo at its `clone` path and creates thread worktrees from it. `pot up`, `pot ci`, and `pot clone` create a missing clone with `git clone <url> <path>`. `pot pull` is the only command that moves a canonical ref: it fetches the repo's `ref` and fast-forwards the clone to `origin/<ref>`.
 
-`copy_ignored_from` names a thread whose gitignored files seed new threads of the profile. `pot up` copies them with `wt step copy-ignored` before devenv starts, so `node_modules`, build caches, and `.env` files arrive warm. Worktrunk reflinks where the filesystem supports it, so a multi-gigabyte copy can cost no extra disk. Start the seed thread once and keep it; a missing seed worktree is a warning, not an error.
+`copy_ignored_from` names a thread whose gitignored files seed new threads of the profile. `pot up` copies them from `threads/<seed>/<repo>` before devenv starts, so `node_modules`, build caches, and `.env` files arrive warm. The copy reflinks where the filesystem supports it (btrfs, XFS, APFS), so a multi-gigabyte copy can cost no extra disk. Files that already exist in the thread are kept, symlinks stay symlinks, and modification times are kept, so build tools see the copies as up to date. Start the seed thread once and keep it; a missing seed worktree is a warning, not an error.
+
+A `.worktreeinclude` file at the root of the seed worktree narrows the copy: it uses gitignore syntax, and only ignored files it matches are copied. `copy_exclude` lists gitignore patterns that are never copied, in every repo of the profile. Folders of other version control systems (`.jj`, `.hg`, `.svn`, and others) and worktrees nested inside the seed are never copied.
 
 pot finds `pot.toml` by walking up from the current directory. Set `POT_ROOT` to name the stack root explicitly.
 
@@ -111,8 +115,8 @@ What each refusal means and how to clear it is in [docs/recipes/upgrade-pins.md]
 | --- | --- |
 | `pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]` | Clone missing repos, create or reuse the thread's worktrees, seed them from `copy_ignored_from` when set, and start devenv. |
 | `pot down <profile> [--thread <t>]` | Stop the thread's devenv process manager and keep its worktrees. |
-| `pot status [<thread>] [--json]` | Print one row per repo: thread, repo, branch, state, ahead, path. `--json` emits an array with the same rows. |
-| `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its project directory. Refuses dirty worktrees, commits not on the default branch, and a running stack; `--force` overrides the first two. |
+| `pot status [<thread>] [--json]` | Print one row per repo: thread, repo, branch, state, ahead (commits whose work is not on the repo's ref yet; 0 once merged), path. `--json` emits an array with the same rows. |
+| `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its project directory. Refuses dirty worktrees, commits not on the repo's ref, and a running stack; `--force` overrides the first two. A branch whose work is already on the ref, including through a squash merge, counts as merged. |
 | `pot clone <profile> [--dry-run]` | Create the profile's missing canonical clones. |
 | `pot pull [<profile> [<repo>]] [--all] [--dry-run]` | Fast-forward the selected canonical clones to `origin/<ref>`, then rebase every thread worktree that lists those repos. No argument opens the picker; `<profile>` uses profile order and `--all` uses repo-name order. Refuses dirty or mid-rebase worktrees, a dirty canonical clone, a clone on another branch, and a local ref with commits not on its origin. |
 | `pot doctor [--json]` | Check the host and stack layout. `--json` emits the report. |

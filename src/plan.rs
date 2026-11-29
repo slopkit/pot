@@ -21,6 +21,8 @@ pub struct ThreadPlan {
     pub project_dir: PathBuf,
     /// Thread whose worktrees seed this thread with gitignored files.
     pub seed: Option<String>,
+    /// Patterns the seed copy leaves out (`copy_exclude`).
+    pub copy_exclude: Vec<String>,
     pub worktrees: Vec<Worktree>,
 }
 
@@ -77,6 +79,7 @@ pub fn thread_plan(
         devenv_dir: resolved.devenv_dir,
         project_dir,
         seed: resolved.copy_ignored_from,
+        copy_exclude: resolved.copy_exclude,
         worktrees,
     })
 }

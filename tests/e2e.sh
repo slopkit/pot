@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Real end-to-end test: two throwaway git repos, real `wt`, real `devenv`.
+# Real end-to-end test: two throwaway git repos, real `git`, real `devenv`.
 #
 # Not part of `cargo test`. Run from anywhere:
 #
 #     bash tests/e2e.sh
 #     E2E_DIR=/tmp/my-run E2E_TIMEOUT=600 bash tests/e2e.sh
+#     E2E_BACKEND=twig bash tests/e2e.sh     # worktrees through `pot __twig`
+#
+# E2E_BACKEND is the manifest's `worktree_backend`: `git` (default) or `twig`.
+# Run it once per backend before a release.
 #
 # The stack root is removed on success and kept for inspection on failure.
 # Any Rust change must be driven by `cargo test`; this script only proves the
@@ -15,16 +19,17 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 E2E_DIR="${E2E_DIR:-/tmp/pot-e2e}"
 E2E_TIMEOUT="${E2E_TIMEOUT:-600}"
+E2E_BACKEND="${E2E_BACKEND:-git}"
 POT_BIN="$REPO_ROOT/target/debug/pot"
 UP_LOG="$E2E_DIR/pot-up.log"
 UP_PID=""
 STOPPED=0
 
 # Keep the run hermetic: no inherited executable overrides.
-unset POT_WT POT_DEVENV POT_ROOT
+unset POT_GIT POT_TWIG POT_DEVENV POT_ROOT
 
 missing=()
-for tool in wt devenv curl; do
+for tool in git devenv curl; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -201,6 +206,7 @@ rm -rf "$E2E_DIR/repos/b"
 cat >"$E2E_DIR/pot.toml" <<EOF
 [stack]
 default_branch = "main"
+worktree_backend = "$E2E_BACKEND"
 
 [repos.a]
 url = "file://$E2E_DIR/src/a"
@@ -234,7 +240,7 @@ cat >"$E2E_DIR/profiles/chat/devenv.nix" <<'NIX'
 }
 NIX
 
-ok "created stack root $E2E_DIR"
+ok "created stack root $E2E_DIR (worktree_backend = $E2E_BACKEND)"
 
 # `pot up` execs devenv, which needs a terminal for its TUI but not for a
 # plain foreground run; the log file below is not a TTY, so switch it off.
@@ -298,7 +304,7 @@ done
 ok "aweb serves HTTP on :$port_a"
 ok "bweb serves HTTP on :$port_b"
 
-# The status table is derived from the same real worktrunk state.
+# The status table is derived from the same real git state.
 run "pot status e2e lists both repos" \
   env POT_ROOT="$E2E_DIR" "$POT_BIN" status e2e
 status_out="$LAST_OUT"

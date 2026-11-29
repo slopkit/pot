@@ -10,7 +10,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::clone::is_git_checkout;
-use crate::config::{Manifest, WorktreeBackend};
+use crate::config::Manifest;
 use crate::exec::{self, Cmd, Runner};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,16 +65,21 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
         ),
     ));
 
-    checks.push(probe(
+    let mut git = probe(
         "git",
         &exec::git_bin(),
-        "install git (needed to clone, fetch, and rebase) or set POT_GIT",
+        "install git (needed for worktrees, clone, fetch, and rebase) or set POT_GIT",
         runner,
-    ));
-    checks.push(probe("wt", &exec::wt_bin(), &exec::wt_hint(), runner));
-    if m.stack.worktree_backend == WorktreeBackend::Twig {
-        checks.push(probe("twig", &exec::twig_bin(), &exec::twig_hint(), runner));
+    );
+    if git.status == Status::Ok {
+        if let Some(found) = version(&git.detail) {
+            if found < crate::git::MIN_GIT {
+                git.status = Status::Fail;
+                git.detail = format!("{}; {}", git.detail, crate::git::min_git_hint());
+            }
+        }
     }
+    checks.push(git);
     let mut devenv = probe("devenv", &exec::devenv_bin(), &exec::devenv_hint(), runner);
     if devenv.status == Status::Ok {
         if let Some((major, minor)) = version(&devenv.detail) {
@@ -167,6 +172,18 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
                 ),
             ));
         }
+    }
+
+    let leftover = m.root.join(".pot/worktrunk.toml");
+    if leftover.exists() {
+        checks.push(Check {
+            name: "worktrunk".to_string(),
+            status: Status::Warn,
+            detail: format!(
+                "{} is left over from worktrunk; pot no longer reads it, so delete it",
+                leftover.display()
+            ),
+        });
     }
 
     let failed = checks.iter().filter(|c| c.status == Status::Fail).count();

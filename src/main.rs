@@ -28,6 +28,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let args = Args::parse();
+    if let Command::Twig { args } = &args.command {
+        let cwd = std::env::current_dir()?;
+        let code = git_twig::run(&cwd, args)?;
+        std::process::exit(code);
+    }
     let progress = Progress::new(args.quiet);
     let runner = pot::exec::SystemRunner;
     let exe = pot::exec::SystemExec;
@@ -39,7 +44,7 @@ fn run() -> Result<()> {
             base,
             dry_run,
         } => pot::up::up(
-            &manifest()?,
+            &manifest(&progress)?,
             &profile,
             thread.as_deref(),
             branch.as_deref(),
@@ -50,22 +55,33 @@ fn run() -> Result<()> {
             &exe,
         ),
         Command::Down { profile, thread } => pot::down::down(
-            &manifest()?,
+            &manifest(&progress)?,
             &profile,
             thread.as_deref(),
             &progress,
             &runner,
         ),
-        Command::Status { thread, json } => {
-            pot::status::status(&manifest()?, thread.as_deref(), json, &progress, &runner)
-        }
+        Command::Status { thread, json } => pot::status::status(
+            &manifest(&progress)?,
+            thread.as_deref(),
+            json,
+            &progress,
+            &runner,
+        ),
         Command::Clean {
             thread,
             dry_run,
             force,
-        } => pot::clean::clean(&manifest()?, &thread, dry_run, force, &progress, &runner),
+        } => pot::clean::clean(
+            &manifest(&progress)?,
+            &thread,
+            dry_run,
+            force,
+            &progress,
+            &runner,
+        ),
         Command::Clone { profile, dry_run } => {
-            let m = manifest()?;
+            let m = manifest(&progress)?;
             let summary = pot::clone::ensure_profile(&m, &profile, &progress, &runner, dry_run)?;
             if !dry_run {
                 progress.info(format!(
@@ -81,7 +97,7 @@ fn run() -> Result<()> {
             all,
             dry_run,
         } => pot::pull::pull(
-            &manifest()?,
+            &manifest(&progress)?,
             profile.as_deref(),
             repo.as_deref(),
             all,
@@ -89,16 +105,24 @@ fn run() -> Result<()> {
             &progress,
             &runner,
         ),
-        Command::Doctor { json } => pot::doctor::doctor(&manifest()?, json, &runner),
-        Command::Ci { profile } => pot::ci::ci(&manifest()?, &profile, &progress, &runner, &exe),
-        Command::Ls => pot::ls::ls(&manifest()?),
+        Command::Doctor { json } => pot::doctor::doctor(&manifest(&progress)?, json, &runner),
+        Command::Ci { profile } => {
+            pot::ci::ci(&manifest(&progress)?, &profile, &progress, &runner, &exe)
+        }
+        Command::Ls => pot::ls::ls(&manifest(&progress)?),
+        Command::Twig { .. } => unreachable!("handled before the manifest loads"),
     }
 }
 
 /// The manifest root: `POT_ROOT`, else walk up from the working directory.
-fn manifest() -> Result<Manifest> {
-    match std::env::var_os("POT_ROOT") {
-        Some(root) => Manifest::load(Path::new(&root)),
-        None => Manifest::discover(&std::env::current_dir()?),
+/// Deprecations found while loading are printed once, as warnings.
+fn manifest(progress: &Progress) -> Result<Manifest> {
+    let m = match std::env::var_os("POT_ROOT") {
+        Some(root) => Manifest::load(Path::new(&root))?,
+        None => Manifest::discover(&std::env::current_dir()?)?,
+    };
+    for warning in &m.warnings {
+        progress.warn(warning);
     }
+    Ok(m)
 }
