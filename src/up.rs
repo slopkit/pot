@@ -35,15 +35,16 @@ pub fn up(
 ) -> Result<()> {
     let plan = plan::thread_plan(m, profile, thread, branch, base)?;
     let git_bin = exec::git_bin();
-    let twig = exec::twig_bin();
+    let twig = if m.stack.worktree_backend == WorktreeBackend::Twig {
+        exec::twig_cmd()?
+    } else {
+        Vec::new()
+    };
     let backend = m.stack.worktree_backend;
     let devenv = exec::devenv_bin();
     let mut materialized: Vec<&Worktree> = Vec::new();
 
     exec::require_git()?;
-    if backend == WorktreeBackend::Twig {
-        exec::require_twig()?;
-    }
     if plan.seed.is_some() {
         exec::require_wt()?;
     }
@@ -369,7 +370,7 @@ fn seed_worktree_path(worktree: &Worktree, seed: &str) -> Option<std::path::Path
 fn create_cmd(
     backend: WorktreeBackend,
     git_bin: &str,
-    twig: &str,
+    twig: &[String],
     worktree: &Worktree,
     branch: &str,
     base: &str,

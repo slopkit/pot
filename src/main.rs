@@ -28,6 +28,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let args = Args::parse();
+    if let Command::Twig { args } = &args.command {
+        let cwd = std::env::current_dir()?;
+        let code = git_twig::run(&cwd, args)?;
+        std::process::exit(code);
+    }
     let progress = Progress::new(args.quiet);
     let runner = pot::exec::SystemRunner;
     let exe = pot::exec::SystemExec;
@@ -105,6 +110,7 @@ fn run() -> Result<()> {
             pot::ci::ci(&manifest(&progress)?, &profile, &progress, &runner, &exe)
         }
         Command::Ls => pot::ls::ls(&manifest(&progress)?),
+        Command::Twig { .. } => unreachable!("handled before the manifest loads"),
     }
 }
 

@@ -707,3 +707,57 @@ fn a_thread_name_with_a_quote_is_a_usage_error() {
     assert!(stderr.contains("invalid thread 'bad\"name'"), "{stderr}");
     assert!(stack.calls().is_empty(), "up ran a subprocess");
 }
+
+#[test]
+fn twig_backend_runs_the_linked_twig_through_pot_itself() {
+    let stack = Stack::real_with_manifest(TWIG_MANIFEST);
+
+    let out = stack
+        .pot(&["up", "chat", "--quiet"])
+        .env_remove("POT_TWIG")
+        .env("TWIG_TRACE", "1")
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    for repo in ["rig", "ui"] {
+        let path = stack.worktree("chat", repo);
+        assert!(
+            path.join("README").is_file(),
+            "{} has no checkout",
+            path.display()
+        );
+        assert_eq!(branch_of(&stack, &path), "stack/chat");
+    }
+    let err = stderr(&out);
+    assert!(
+        !err.contains("git-twig:"),
+        "twig output leaked past --quiet:\n{err}"
+    );
+    assert!(
+        !err.contains("Preparing worktree"),
+        "git output leaked:\n{err}"
+    );
+}
+
+#[test]
+fn pot_twig_is_git_twig() {
+    let stack = Stack::real_with_manifest(ONE_REPO);
+    let path = stack.root().join("by-hand");
+
+    let out = stack
+        .pot(&[
+            "__twig",
+            "new",
+            "-b",
+            "by-hand",
+            &path.display().to_string(),
+            "HEAD",
+        ])
+        .current_dir(stack.clone_dir("rig"))
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert_eq!(branch_of(&stack, &path), "by-hand");
+}

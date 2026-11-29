@@ -42,4 +42,3 @@ build:
     - ./result/bin/pot --version
     - ./result/bin/devenv --version
     - ./result/bin/wt --version
-    - ./result/bin/git-twig --version

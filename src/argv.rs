@@ -27,20 +27,22 @@ pub fn copy_ignored_argv(wt: &str, clone: &Path, from: &str, to: &str) -> Vec<St
     ]
 }
 
-/// `git-twig new -b <branch> <path> <base>` for a new branch, or
-/// `git-twig new <path> <branch>` to check out an existing one.
+/// `<twig> new -b <branch> <path> <base>` for a new branch, or
+/// `<twig> new <path> <branch>` to check out an existing one, where `<twig>`
+/// is `pot __twig` (or `POT_TWIG`).
 ///
 /// Twig runs from the clone directory and creates an ordinary linked worktree,
 /// so git lists it and removes it like any other. It never overwrites an
 /// existing destination.
 pub fn twig_new_argv(
-    twig: &str,
+    twig: &[String],
     w: &Worktree,
     branch: &str,
     base: &str,
     create: bool,
 ) -> Vec<String> {
-    let mut argv = vec![twig.to_string(), "new".to_string()];
+    let mut argv = twig.to_vec();
+    argv.push("new".to_string());
     if create {
         argv.push("-b".to_string());
         argv.push(branch.to_string());

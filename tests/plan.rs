@@ -323,7 +323,13 @@ fn copy_ignored_argv_names_both_branches() {
 
 #[test]
 fn twig_new_argv_creates_a_branch_and_worktree() {
-    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", "main", true);
+    let argv = pot::argv::twig_new_argv(
+        &["git-twig".to_string()],
+        &ui_worktree(),
+        "stack/t1",
+        "main",
+        true,
+    );
 
     assert_eq!(
         argv,
@@ -340,7 +346,13 @@ fn twig_new_argv_creates_a_branch_and_worktree() {
 
 #[test]
 fn twig_new_argv_resumes_an_existing_branch() {
-    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", "main", false);
+    let argv = pot::argv::twig_new_argv(
+        &["git-twig".to_string()],
+        &ui_worktree(),
+        "stack/t1",
+        "main",
+        false,
+    );
 
     assert_eq!(
         argv,
