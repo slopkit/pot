@@ -397,26 +397,43 @@ repos = ["rig"]
 }
 
 #[test]
-fn worktree_backend_defaults_to_worktrunk() {
+fn worktree_backend_defaults_to_git_without_a_warning() {
     let dir = tempfile::tempdir().expect("tempdir");
     let m = manifest_with_stack(dir.path(), "").expect("parses");
-    assert_eq!(
-        m.stack.worktree_backend,
-        pot::config::WorktreeBackend::Worktrunk
-    );
+    assert_eq!(m.stack.worktree_backend, pot::config::WorktreeBackend::Git);
+    assert!(m.warnings.is_empty(), "warnings: {:?}", m.warnings);
 }
 
 #[test]
-fn worktree_backend_twig_parses() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let m = manifest_with_stack(dir.path(), "worktree_backend = \"twig\"").expect("parses");
-    assert_eq!(m.stack.worktree_backend, pot::config::WorktreeBackend::Twig);
+fn worktree_backend_git_and_twig_parse_without_a_warning() {
+    for (value, backend) in [
+        ("git", pot::config::WorktreeBackend::Git),
+        ("twig", pot::config::WorktreeBackend::Twig),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let m = manifest_with_stack(dir.path(), &format!("worktree_backend = \"{value}\""))
+            .expect("parses");
+        assert_eq!(m.stack.worktree_backend, backend);
+        assert!(m.warnings.is_empty(), "{value}: {:?}", m.warnings);
+    }
 }
 
 #[test]
-fn unknown_worktree_backend_is_a_config_error() {
+fn worktree_backend_worktrunk_is_a_deprecated_alias_for_git() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let err = manifest_with_stack(dir.path(), "worktree_backend = \"git\"")
-        .expect_err("only worktrunk and twig are valid");
-    assert!(err.to_string().contains("worktree_backend"), "err: {err}");
+    let m = manifest_with_stack(dir.path(), "worktree_backend = \"worktrunk\"").expect("parses");
+    assert_eq!(m.stack.worktree_backend, pot::config::WorktreeBackend::Git);
+    assert_eq!(m.warnings.len(), 1, "warnings: {:?}", m.warnings);
+    assert!(m.warnings[0].contains("deprecated"), "{}", m.warnings[0]);
+    assert!(m.warnings[0].contains("\"git\""), "{}", m.warnings[0]);
+}
+
+#[test]
+fn unknown_worktree_backend_is_a_config_error_naming_the_values() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = manifest_with_stack(dir.path(), "worktree_backend = \"gix\"")
+        .expect_err("only git and twig are valid");
+    let text = err.to_string();
+    assert!(text.contains("worktree_backend"), "err: {text}");
+    assert!(text.contains("\"git\" or \"twig\""), "err: {text}");
 }

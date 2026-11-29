@@ -379,7 +379,7 @@ fn create_cmd(
     config: &Path,
 ) -> Cmd {
     match backend {
-        WorktreeBackend::Worktrunk => Cmd::new(argv::switch_argv(
+        WorktreeBackend::Git => Cmd::new(argv::switch_argv(
             wt,
             worktree,
             branch,

@@ -14,6 +14,8 @@ pub struct Manifest {
     pub stack: Stack,
     pub repos: BTreeMap<String, Repo>,
     pub profiles: BTreeMap<String, Profile>,
+    /// Deprecations found while loading, for the caller to print once.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -22,28 +24,31 @@ pub struct Stack {
     pub worktree_backend: WorktreeBackend,
 }
 
-/// Which tool creates thread worktrees. `worktrunk` is the default; `twig`
-/// creates them with copy-on-write from a nearby checkout. Status and cleanup
-/// keep using worktrunk, which reads twig-created worktrees as ordinary ones.
+/// How pot creates thread worktrees. `git` (the default) runs
+/// `git worktree add`; `twig` creates them with copy-on-write from a nearby
+/// checkout. Both produce ordinary linked worktrees, so inspection and removal
+/// are the same for either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorktreeBackend {
     #[default]
-    Worktrunk,
+    Git,
     Twig,
 }
 
 impl WorktreeBackend {
     pub fn as_str(self) -> &'static str {
         match self {
-            WorktreeBackend::Worktrunk => "worktrunk",
+            WorktreeBackend::Git => "git",
             WorktreeBackend::Twig => "twig",
         }
     }
 
-    fn parse(value: &str) -> Option<WorktreeBackend> {
+    /// The backend and whether the value is the deprecated `worktrunk` alias.
+    fn parse(value: &str) -> Option<(WorktreeBackend, bool)> {
         match value {
-            "worktrunk" => Some(WorktreeBackend::Worktrunk),
-            "twig" => Some(WorktreeBackend::Twig),
+            "git" => Some((WorktreeBackend::Git, false)),
+            "worktrunk" => Some((WorktreeBackend::Git, true)),
+            "twig" => Some((WorktreeBackend::Twig, false)),
             _ => None,
         }
     }
@@ -92,16 +97,27 @@ impl Manifest {
                 "[stack].default_branch must not be empty".to_string(),
             ));
         }
+        let mut warnings = Vec::new();
         let worktree_backend = match raw.stack.worktree_backend.as_deref() {
-            None => WorktreeBackend::Worktrunk,
-            Some(value) => WorktreeBackend::parse(value).ok_or_else(|| {
-                invalid(
-                    &path,
-                    format!(
-                        "[stack].worktree_backend must be \"worktrunk\" or \"twig\", got \"{value}\""
-                    ),
-                )
-            })?,
+            None => WorktreeBackend::Git,
+            Some(value) => {
+                let (backend, deprecated) = WorktreeBackend::parse(value).ok_or_else(|| {
+                    invalid(
+                        &path,
+                        format!(
+                            "[stack].worktree_backend must be \"git\" or \"twig\", got \"{value}\""
+                        ),
+                    )
+                })?;
+                if deprecated {
+                    warnings.push(format!(
+                        "[stack].worktree_backend = \"worktrunk\" is deprecated and means \"git\"; \
+                         write \"git\" (or drop the key) in {}",
+                        path.display()
+                    ));
+                }
+                backend
+            }
         };
         let stack = Stack {
             default_branch: raw.stack.default_branch,
@@ -208,6 +224,7 @@ impl Manifest {
             stack,
             repos,
             profiles,
+            warnings,
         })
     }
 
