@@ -196,8 +196,6 @@ dependencies = [
 [[package]]
 name = "git-twig"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a161be9b4200dd922e3cc4530b662f0b787c18a06e82b9159ee0ea8b5cc2937"
 dependencies = [
  "anyhow",
  "libc",
