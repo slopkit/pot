@@ -40,94 +40,123 @@ fn sample_plan() -> pot::plan::ThreadPlan {
 }
 
 #[test]
-fn switch_argv_creates_the_branch_with_base() {
-    let argv = pot::argv::switch_argv("wt", &ui_worktree(), "stack/t1", "main", true);
+fn worktree_add_argv_creates_the_branch_from_the_base() {
+    let argv = pot::git::worktree_add_argv(
+        "git",
+        Path::new("/r/repos/ui"),
+        Path::new("/r/threads/t1/ui"),
+        "stack/t1",
+        "refs/heads/main",
+        true,
+    );
 
     assert_eq!(
         argv,
         vec![
-            "wt",
+            "git",
             "-C",
             "/r/repos/ui",
-            "--config-set",
-            "worktree-path = \"/r/threads/t1/ui\"",
-            "switch",
-            "--create",
+            "worktree",
+            "add",
+            "-b",
             "stack/t1",
-            "--base",
-            "main",
-            "--no-cd",
-            "--no-hooks",
-            "--yes",
-            "--format=json",
+            "/r/threads/t1/ui",
+            "refs/heads/main",
         ]
     );
 }
 
 #[test]
-fn switch_argv_resumes_an_existing_branch_without_create() {
-    let argv = pot::argv::switch_argv("wt", &ui_worktree(), "stack/t1", "main", false);
+fn worktree_add_argv_checks_out_an_existing_branch() {
+    let argv = pot::git::worktree_add_argv(
+        "git",
+        Path::new("/r/repos/ui"),
+        Path::new("/r/threads/t1/ui"),
+        "stack/t1",
+        "refs/heads/main",
+        false,
+    );
 
     assert_eq!(
         argv,
         vec![
-            "wt",
+            "git",
             "-C",
             "/r/repos/ui",
-            "--config-set",
-            "worktree-path = \"/r/threads/t1/ui\"",
-            "switch",
+            "worktree",
+            "add",
+            "/r/threads/t1/ui",
             "stack/t1",
-            "--no-cd",
-            "--no-hooks",
-            "--yes",
-            "--format=json",
         ]
     );
 }
 
 #[test]
-fn remove_argv_forces_branch_and_worktree_removal() {
-    let argv = pot::argv::remove_argv_for("wt", Path::new("/r/repos/ui"), "stack/t1");
-
-    assert_eq!(
-        argv,
-        vec![
-            "wt",
-            "-C",
-            "/r/repos/ui",
-            "remove",
-            "stack/t1",
-            "--force",
-            "--force-delete",
-            "--foreground",
-            "--no-hooks",
-            "--yes",
-        ]
-    );
-}
-
-#[test]
-fn list_argv_asks_for_json_and_optionally_branches() {
+fn remove_and_delete_argv_force_the_worktree_and_the_branch() {
     let clone = Path::new("/r/repos/ui");
 
-    let with_branches = pot::argv::list_argv("wt", clone, true);
     assert_eq!(
-        with_branches,
+        pot::git::worktree_remove_argv("git", clone, Path::new("/r/threads/t1/ui")),
         vec![
-            "wt",
+            "git",
             "-C",
             "/r/repos/ui",
-            "list",
-            "--format=json",
-            "--branches",
+            "worktree",
+            "remove",
+            "--force",
+            "/r/threads/t1/ui",
         ]
     );
-
-    let without_branches = pot::argv::list_argv("wt", clone, false);
     assert_eq!(
-        without_branches,
-        vec!["wt", "-C", "/r/repos/ui", "list", "--format=json"]
+        pot::git::branch_delete_argv("git", clone, "stack/t1"),
+        vec!["git", "-C", "/r/repos/ui", "branch", "-D", "--", "stack/t1"]
+    );
+    assert_eq!(
+        pot::git::worktree_prune_argv("git", clone),
+        vec!["git", "-C", "/r/repos/ui", "worktree", "prune"]
+    );
+}
+
+#[test]
+fn inspection_argv_is_machine_readable() {
+    let clone = Path::new("/r/repos/ui");
+
+    assert_eq!(
+        pot::git::worktree_list_argv("git", clone),
+        vec![
+            "git",
+            "-C",
+            "/r/repos/ui",
+            "worktree",
+            "list",
+            "--porcelain",
+            "-z"
+        ]
+    );
+    assert_eq!(
+        pot::git::status_argv("git", Path::new("/r/threads/t1/ui")),
+        vec![
+            "git",
+            "-C",
+            "/r/threads/t1/ui",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ]
+    );
+    assert_eq!(
+        pot::git::merge_tree_argv("git", clone, "refs/heads/main", "abc"),
+        vec![
+            "git",
+            "-C",
+            "/r/repos/ui",
+            "merge-tree",
+            "--write-tree",
+            "refs/heads/main",
+            "abc",
+        ]
     );
 }
 
@@ -294,7 +323,7 @@ fn copy_ignored_argv_names_both_branches() {
 
 #[test]
 fn twig_new_argv_creates_a_branch_and_worktree() {
-    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", true);
+    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", "main", true);
 
     assert_eq!(
         argv,
@@ -311,7 +340,7 @@ fn twig_new_argv_creates_a_branch_and_worktree() {
 
 #[test]
 fn twig_new_argv_resumes_an_existing_branch() {
-    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", false);
+    let argv = pot::argv::twig_new_argv("git-twig", &ui_worktree(), "stack/t1", "main", false);
 
     assert_eq!(
         argv,

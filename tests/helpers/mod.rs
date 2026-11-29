@@ -1,13 +1,11 @@
-//! Fake `wt` / `devenv` binaries and a throwaway stack root.
+//! Fake `devenv`, `git`, `wt` and twig binaries, and a throwaway stack root.
 //!
 //! Each fake appends its argv to `$ARGV_LOG`, one argument per line, then a
-//! `WORKTRUNK_CONFIG_PATH=<value>` line, then `---`. Behaviour comes from
-//! `$LIST_JSON`, `$LIST_JSON_DIR`, `$LIST_EXIT`, `$SWITCH_JSON`,
-//! `$SWITCH_OK_JSON`, `$SWITCH_EXIT`, `$SWITCH_FAIL_REPO`, `$FIXTURE_JSON`,
-//! `$FIXTURE_EXIT`.
+//! `CWD=<dir>` line, then `---`. Behaviour comes from `$FIXTURE_JSON`,
+//! `$FIXTURE_EXIT`, `$PROCESSES_RUNNING`, and the per-repo files in
+//! `$GIT_FIXTURES_DIR`.
 //!
-//! `$LIST_JSON_DIR` serves one fixture per repo, picked from the `-C` clone's
-//! directory name: `<dir>/<repo>.json`.
+//! A real stack (`Stack::real`) runs the real git instead of the fake one.
 
 #![allow(dead_code)]
 
@@ -45,7 +43,6 @@ if [ "${1:-}" = "--version" ]; then
 fi
 {
   printf '%s\n' "$0" "$@"
-  printf 'WORKTRUNK_CONFIG_PATH=%s\n' "${WORKTRUNK_CONFIG_PATH-}"
   printf 'CWD=%s\n' "$(pwd)"
   printf '%s\n' '---'
 } >> "$ARGV_LOG"
@@ -54,7 +51,7 @@ sub=other
 for a in "$@"; do
   case "$a" in
     processes) sub=processes; break ;;
-    list|switch|remove|clone) sub="$a"; break ;;
+    clone) sub="$a"; break ;;
     new) sub=twig; break ;;
     rev-parse|status|rev-list|fetch|merge|rebase|checkout) sub="$a"; break ;;
   esac
@@ -106,33 +103,6 @@ case "$sub" in
     # `new -b <branch> <path> <base>` or `new <path> <branch>`.
     if [ "${2:-}" = "-b" ]; then path=$4; else path=$3; fi
     mkdir -p "$path"
-    exit 0
-    ;;
-  list)
-    if [ -n "${LIST_JSON_DIR:-}" ]; then
-      clone=
-      prev=
-      for a in "$@"; do
-        if [ "$prev" = "-C" ]; then clone="$a"; fi
-        prev="$a"
-      done
-      cat "$LIST_JSON_DIR/$(basename "$clone").json"
-    elif [ -n "${LIST_JSON:-}" ]; then
-      cat "$LIST_JSON"
-    else
-      printf '%s' '{"schema":2,"items":[]}'
-    fi
-    exit "${LIST_EXIT:-0}"
-    ;;
-  switch)
-    case "$*" in
-      *"${SWITCH_FAIL_REPO:-@@never@@}"*)
-        if [ -n "${SWITCH_JSON:-}" ]; then cat "$SWITCH_JSON"; fi
-        printf 'error: switch exploded\n' >&2
-        exit "${SWITCH_EXIT:-1}"
-        ;;
-    esac
-    if [ -n "${SWITCH_OK_JSON:-}" ]; then cat "$SWITCH_OK_JSON"; fi
     exit 0
     ;;
   rev-parse)
@@ -214,11 +184,14 @@ esac
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
     pub argv: Vec<String>,
-    pub worktrunk_config: String,
     pub cwd: String,
 }
 
-/// A temp stack root plus the two fake binaries that serve it.
+/// A temp stack root plus the fake binaries that serve it.
+///
+/// A real stack (`Stack::real`) has real canonical clones, and its `pot`
+/// command runs the real `git` with a private global config, so worktree,
+/// status, and copy tests check pot against git itself.
 pub struct Stack {
     dir: TempDir,
     pub log: PathBuf,
@@ -226,6 +199,7 @@ pub struct Stack {
     pub devenv: PathBuf,
     pub git: PathBuf,
     pub twig: PathBuf,
+    real: bool,
 }
 
 impl Stack {
@@ -233,7 +207,39 @@ impl Stack {
         Stack::with_manifest(MANIFEST)
     }
 
+    /// The default manifest, with real git repos as canonical clones.
+    pub fn real() -> Stack {
+        Stack::real_with_manifest(MANIFEST)
+    }
+
+    /// `text` as the manifest, with one real git repo per declared repo at
+    /// `repos/<name>`: branch `main`, one commit with a README.
+    pub fn real_with_manifest(text: &str) -> Stack {
+        let mut stack = Stack::build(text, false);
+        stack.real = true;
+        let config = stack.root().join("gitconfig");
+        fs::write(
+            &config,
+            "[user]\n\tname = pot test\n\temail = pot@example.invalid\n\
+             [init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n",
+        )
+        .expect("write gitconfig");
+        for repo in manifest_repos(text) {
+            let path = stack.root().join("repos").join(&repo);
+            stack.git(
+                stack.root(),
+                &["init", "-q", "-b", "main", &path.display().to_string()],
+            );
+            stack.commit(&path, "README", &format!("{repo}\n"), "init");
+        }
+        stack
+    }
+
     pub fn with_manifest(text: &str) -> Stack {
+        Stack::build(text, true)
+    }
+
+    fn build(text: &str, fake_clones: bool) -> Stack {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(dir.path().join("pot.toml"), text).expect("write manifest");
         fs::create_dir_all(dir.path().join(".pot")).expect("create .pot");
@@ -244,9 +250,11 @@ impl Stack {
             fs::write(profile_dir.join("devenv.nix"), "{ ... }:\n{\n}\n")
                 .expect("write devenv.nix");
         }
-        for repo in manifest_repos(text) {
-            fs::create_dir_all(dir.path().join("repos").join(&repo).join(".git"))
-                .expect("create fake canonical clone");
+        if fake_clones {
+            for repo in manifest_repos(text) {
+                fs::create_dir_all(dir.path().join("repos").join(&repo).join(".git"))
+                    .expect("create fake canonical clone");
+            }
         }
         let wt = write_script(dir.path(), "fake-wt");
         let devenv = write_script(dir.path(), "fake-devenv");
@@ -260,6 +268,74 @@ impl Stack {
             devenv,
             git,
             twig,
+            real: false,
+        }
+    }
+
+    /// The private global git config of a real stack.
+    fn git_env(&self, cmd: &mut Command) {
+        cmd.env("GIT_CONFIG_GLOBAL", self.root().join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE");
+    }
+
+    /// Run the real git in `dir` and return its stdout; panics on failure.
+    pub fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(dir).args(args);
+        self.git_env(&mut cmd);
+        let out = cmd.output().expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} in {} failed:\n{}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Write `file` in `dir`, stage it, and commit it with `message`.
+    pub fn commit(&self, dir: &Path, file: &str, contents: &str, message: &str) -> String {
+        let path = dir.join(file);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        fs::write(&path, contents).expect("write file");
+        self.git(dir, &["add", "--", file]);
+        self.git(dir, &["commit", "-q", "-m", message]);
+        self.git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// The canonical clone of `repo`.
+    pub fn clone_dir(&self, repo: &str) -> PathBuf {
+        self.root().join("repos").join(repo)
+    }
+
+    /// `threads/<thread>/<repo>`.
+    pub fn worktree(&self, thread: &str, repo: &str) -> PathBuf {
+        self.root().join("threads").join(thread).join(repo)
+    }
+
+    /// Create a real worktree of `repo` at `threads/<thread>/<repo>` on a new
+    /// branch `stack/<thread>`, as `pot up` would.
+    pub fn real_thread(&self, thread: &str, repos: &[&str]) {
+        for repo in repos {
+            let path = self.worktree(thread, repo);
+            fs::create_dir_all(path.parent().expect("parent")).expect("create thread dir");
+            self.git(
+                &self.clone_dir(repo),
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("stack/{thread}"),
+                    &path.display().to_string(),
+                    "main",
+                ],
+            );
         }
     }
 
@@ -271,38 +347,6 @@ impl Stack {
 
     pub fn root(&self) -> &Path {
         self.dir.path()
-    }
-
-    /// A `wt` stand-in that deletes itself during a `switch`, so the next call
-    /// cannot be spawned at all.
-    pub fn vanishing_wt(&self) -> PathBuf {
-        let path = self.root().join("vanishing-wt");
-        fs::write(
-            &path,
-            r#"#!/bin/sh
-{
-  printf '%s\n' "$0" "$@"
-  printf 'WORKTRUNK_CONFIG_PATH=%s\n' "${WORKTRUNK_CONFIG_PATH-}"
-  printf 'CWD=%s\n' "$(pwd)"
-  printf '%s\n' '---'
-} >> "${ARGV_LOG:-/dev/null}"
-
-for a in "$@"; do
-  case "$a" in
-    list) printf '%s' '{"schema":2,"items":[]}' ;;
-    switch) rm -f "$0" ;;
-  esac
-done
-exit 0
-"#,
-        )
-        .expect("write vanishing wt");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
-        path
     }
 
     /// A file inside the root, for fixtures.
@@ -344,17 +388,6 @@ exit 0
         }
     }
 
-    /// Write one `wt list` fixture per repo and return the directory the fake
-    /// `wt` reads from, to be passed as `LIST_JSON_DIR`.
-    pub fn list_fixtures(&self, fixtures: &[(&str, String)]) -> PathBuf {
-        let dir = self.root().join("lists");
-        fs::create_dir_all(&dir).expect("create lists dir");
-        for (repo, json) in fixtures {
-            fs::write(dir.join(format!("{repo}.json")), json).expect("write list fixture");
-        }
-        dir
-    }
-
     /// Write per-repo git fixtures and return the directory to pass as
     /// `GIT_FIXTURES_DIR`. A name is `<repo>.<fixture>`: `head`,
     /// `clone-status`, `worktree-status`, `ahead`, `behind`, `fetch-exit`,
@@ -386,18 +419,14 @@ exit 0
             .env_remove("WT_VERSION")
             .env_remove("TWIG_VERSION")
             .env_remove("GIT_VERSION")
-            .env_remove("WORKTRUNK_CONFIG_PATH")
             .env_remove("FIXTURE_JSON")
             .env_remove("FIXTURE_EXIT")
-            .env_remove("LIST_JSON")
-            .env_remove("LIST_JSON_DIR")
-            .env_remove("LIST_EXIT")
-            .env_remove("SWITCH_JSON")
-            .env_remove("SWITCH_OK_JSON")
-            .env_remove("SWITCH_EXIT")
             .env_remove("PROCESSES_RUNNING")
-            .env_remove("SWITCH_FAIL_REPO")
             .env_remove("GIT_FIXTURES_DIR");
+        if self.real {
+            cmd.env_remove("POT_GIT");
+            self.git_env(&mut cmd);
+        }
         cmd
     }
 
@@ -410,17 +439,13 @@ exit 0
 
         let mut calls = Vec::new();
         let mut argv = Vec::new();
-        let mut config = String::new();
         let mut cwd = String::new();
         for line in text.lines() {
             if line == "---" {
                 calls.push(Call {
                     argv: std::mem::take(&mut argv),
-                    worktrunk_config: std::mem::take(&mut config),
                     cwd: std::mem::take(&mut cwd),
                 });
-            } else if let Some(value) = line.strip_prefix("WORKTRUNK_CONFIG_PATH=") {
-                config = value.to_string();
             } else if let Some(value) = line.strip_prefix("CWD=") {
                 cwd = value.to_string();
             } else {
@@ -429,123 +454,6 @@ exit 0
         }
         calls
     }
-
-    pub fn config_path(&self) -> String {
-        self.root()
-            .join(".pot/worktrunk.toml")
-            .display()
-            .to_string()
-    }
-}
-
-/// The `worktree.changes` object of a schema-2 `wt list` item.
-#[derive(Clone, Copy)]
-pub struct Changes {
-    pub staged: bool,
-    pub modified: bool,
-    pub untracked: bool,
-    pub renamed: bool,
-    pub deleted: bool,
-    pub conflicted: bool,
-}
-
-impl Changes {
-    pub const CLEAN: Changes = Changes {
-        staged: false,
-        modified: false,
-        untracked: false,
-        renamed: false,
-        deleted: false,
-        conflicted: false,
-    };
-
-    pub const MODIFIED: Changes = Changes {
-        modified: true,
-        ..Changes::CLEAN
-    };
-
-    pub const UNTRACKED: Changes = Changes {
-        untracked: true,
-        ..Changes::CLEAN
-    };
-
-    fn json(self) -> serde_json::Value {
-        serde_json::json!({
-            "staged": self.staged,
-            "modified": self.modified,
-            "untracked": self.untracked,
-            "renamed": self.renamed,
-            "deleted": self.deleted,
-            "conflicted": self.conflicted,
-            "diff": {"added": 0, "deleted": 0},
-        })
-    }
-}
-
-/// A real `wt list --format=json` schema-2 payload: envelope with `schema`,
-/// `repo`, `collected`, `items`; the thread's worktree plus the main one.
-pub fn list_payload(
-    clone: &Path,
-    worktree: &Path,
-    branch: &str,
-    ahead: i64,
-    changes: Changes,
-) -> String {
-    let head = serde_json::json!({
-        "sha": "74e3747ec6cd9934e785a27e0cb2d0c412145942",
-        "short_sha": "74e3747",
-        "subject": "init",
-        "committed_at": "2026-10-27T08:21:56Z",
-    });
-    serde_json::json!({
-        "schema": 2,
-        "repo": {"default_branch": "main"},
-        "collected": {"ci": false, "summary": false},
-        "items": [
-            {
-                "branch": "main",
-                "head": head,
-                "worktree": {
-                    "path": clone.display().to_string(),
-                    "main": true,
-                    "current": true,
-                    "previous": true,
-                    "detached": false,
-                    "branch_mismatch": false,
-                    "duplicate_branch": false,
-                    "changes": Changes::CLEAN.json(),
-                },
-                "display": {"state": "is_main", "symbols": "^", "statusline": "main"},
-            },
-            {
-                "branch": branch,
-                "head": head,
-                "worktree": {
-                    "path": worktree.display().to_string(),
-                    "main": false,
-                    "current": false,
-                    "previous": false,
-                    "detached": false,
-                    "branch_mismatch": true,
-                    "duplicate_branch": false,
-                    "changes": changes.json(),
-                },
-                "default_branch": {
-                    "ahead": ahead,
-                    "behind": 0,
-                    "diff": {"added": 0, "deleted": 0},
-                    "orphan": false,
-                    "merge_conflicts": false,
-                },
-                "display": {
-                    "state": if ahead > 0 {"ahead"} else {"empty"},
-                    "symbols": if ahead > 0 {"↑"} else {"_"},
-                    "statusline": branch,
-                },
-            },
-        ],
-    })
-    .to_string()
 }
 
 /// Names declared as `[<section>.<name>]` in a test manifest.

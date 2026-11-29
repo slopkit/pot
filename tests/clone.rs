@@ -92,84 +92,54 @@ fn clone_dry_run_prints_the_command_and_creates_nothing() {
 }
 
 #[test]
-fn up_clones_a_missing_repo_before_touching_worktrees() {
-    let stack = Stack::new();
-    let git = stack.git.display().to_string();
+fn up_clones_a_missing_repo_from_its_url_then_creates_the_worktree() {
+    let origin_root = tempfile::tempdir().expect("tempdir");
+    let origin = origin_root.path().join("rig.git");
+    let manifest = format!(
+        r#"
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "{}"
+
+[profiles.chat]
+repos = ["rig"]
+"#,
+        origin.display()
+    );
+    let stack = Stack::real_with_manifest(&manifest);
+    stack.git(
+        stack.root(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &stack.clone_dir("rig").display().to_string(),
+            &origin.display().to_string(),
+        ],
+    );
     stack.remove_clone("rig");
-    let url = "git@example.com:rig.git";
-    let clone = stack.root().join("repos/rig");
 
     let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+
     assert!(
         out.status.success(),
         "up: {:?}\n{}",
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
-
-    let argv: Vec<Vec<String>> = stack.calls().into_iter().map(|call| call.argv).collect();
+    assert!(
+        stack.clone_dir("rig").join(".git").is_dir(),
+        "no canonical clone"
+    );
+    let worktree = stack.worktree("chat", "rig");
+    assert!(
+        worktree.join("README").is_file(),
+        "no worktree after cloning"
+    );
     assert_eq!(
-        argv.first(),
-        Some(&clone_call(&git, url, &clone)),
-        "clone did not run first: {argv:?}"
+        stack.git(&worktree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "stack/chat"
     );
-    assert!(
-        argv.iter()
-            .any(|call| call.iter().any(|arg| arg == "switch")),
-        "up did not switch after cloning: {argv:?}"
-    );
-}
-
-#[test]
-fn up_dry_run_prints_the_clone_and_a_create_switch_without_asking_wt() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let git = stack.git.display().to_string();
-    let wt = stack.wt.display().to_string();
-    let url = "git@example.com:ui.git";
-    stack.remove_clone("ui");
-
-    let out = stack
-        .pot(&["up", "chat", "--dry-run"])
-        .output()
-        .expect("run pot");
-    assert!(out.status.success(), "status: {:?}", out.status);
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains(&pot::exec::shell_join(&clone_call(
-            &git,
-            url,
-            &root.join("repos/ui")
-        ))),
-        "{stdout}"
-    );
-
-    // The missing clone cannot know the branch, so the create form is printed
-    // without a `wt list` call for it.
-    let switch = pot::argv::switch_argv(
-        &wt,
-        &pot::plan::Worktree {
-            repo: "ui".to_string(),
-            clone: root.join("repos/ui"),
-            path: root.join("threads/chat/ui"),
-            base: "main".to_string(),
-        },
-        "stack/chat",
-        "main",
-        true,
-    );
-    assert!(
-        stdout.contains(&pot::exec::shell_join(&switch)),
-        "missing create switch in:\n{stdout}"
-    );
-
-    let lists: Vec<Vec<String>> = stack
-        .calls()
-        .into_iter()
-        .map(|call| call.argv)
-        .filter(|argv| argv.iter().any(|arg| arg == "list"))
-        .collect();
-    assert_eq!(lists.len(), 1, "only the present repo should be listed");
-    assert!(!root.join("repos/ui").exists(), "dry run created the clone");
 }

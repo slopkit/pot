@@ -1,4 +1,4 @@
-//! Canonical clones: the `repos/<name>` checkouts that worktrunk branches
+//! Canonical clones: the `repos/<name>` checkouts that thread worktrees branch
 //! from.
 //!
 //! `pot up` makes them when they are missing, because a stack manifest already
@@ -24,7 +24,7 @@ pub fn clone_argv(git: &str, url: &str, path: &Path) -> Vec<String> {
     ]
 }
 
-/// True when `path` is a git checkout pot can hand to worktrunk.
+/// True when `path` is a git checkout pot can create worktrees from.
 pub fn is_git_checkout(path: &Path) -> bool {
     path.join(".git").exists()
 }

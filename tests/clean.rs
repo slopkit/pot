@@ -1,503 +1,310 @@
 mod helpers;
 
-use helpers::{list_payload, Changes, Stack};
+use helpers::Stack;
 
-/// `wt -C <clone> list --format=json`
-fn list_call(wt: &str, clone: &str) -> Vec<String> {
-    vec![
-        wt.to_string(),
-        "-C".to_string(),
-        clone.to_string(),
-        "list".to_string(),
-        "--format=json".to_string(),
-    ]
+fn stdout(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// `wt -C <clone> remove <branch> --force --force-delete --yes`
-fn remove_call(wt: &str, clone: &str, branch: &str) -> Vec<String> {
-    vec![
-        wt.to_string(),
-        "-C".to_string(),
-        clone.to_string(),
-        "remove".to_string(),
-        branch.to_string(),
-        "--force".to_string(),
-        "--force-delete".to_string(),
-        "--foreground".to_string(),
-        "--no-hooks".to_string(),
-        "--yes".to_string(),
-    ]
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-/// A clean `chat` thread holding `rig` and `ui`.
-fn clean_thread(stack: &Stack) -> std::path::PathBuf {
-    let root = stack.root();
-    stack.thread("chat", &["rig", "ui"]);
-    stack.list_fixtures(&[
-        (
-            "rig",
-            list_payload(
-                &root.join("repos/rig"),
-                &root.join("threads/chat/rig"),
-                "stack/chat",
-                0,
-                Changes::CLEAN,
-            ),
-        ),
-        (
-            "ui",
-            list_payload(
-                &root.join("repos/ui"),
-                &root.join("threads/chat/ui"),
-                "stack/chat",
-                0,
-                Changes::CLEAN,
-            ),
-        ),
-    ])
+/// The worktree paths the canonical clone of `repo` still registers.
+fn registered(stack: &Stack, repo: &str) -> Vec<String> {
+    stack
+        .git(&stack.clone_dir(repo), &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(str::to_string)
+        .collect()
+}
+
+fn has_branch(stack: &Stack, repo: &str, branch: &str) -> bool {
+    !stack
+        .git(&stack.clone_dir(repo), &["branch", "--list", branch])
+        .is_empty()
 }
 
 #[test]
-fn clean_removes_every_worktree_then_the_thread_directory() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let wt = stack.wt.display().to_string();
-    let lists = clean_thread(&stack);
-
-    let out = stack
-        .pot(&["clean", "chat"])
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
-
-    assert!(
-        out.status.success(),
-        "clean: {:?}\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let calls = stack.calls();
-    let expected: Vec<Vec<String>> = vec![
-        list_call(&wt, &root.join("repos/rig").display().to_string()),
-        list_call(&wt, &root.join("repos/ui").display().to_string()),
-        remove_call(
-            &wt,
-            &root.join("repos/rig").display().to_string(),
-            "stack/chat",
-        ),
-        remove_call(
-            &wt,
-            &root.join("repos/ui").display().to_string(),
-            "stack/chat",
-        ),
-    ];
-    let actual: Vec<Vec<String>> = calls.iter().map(|call| call.argv.clone()).collect();
-    assert_eq!(actual, expected);
-    for call in &calls {
-        assert_eq!(call.worktrunk_config, stack.config_path());
-    }
-
-    assert!(
-        !root.join("threads/chat").exists(),
-        "thread directory survived clean"
-    );
-}
-
-#[test]
-fn clean_removes_the_thread_project_directory() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let lists = clean_thread(&stack);
+fn clean_removes_every_worktree_and_branch_then_the_thread_directory() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig", "ui"]);
     stack.project("chat", "chat");
 
-    let out = stack
-        .pot(&["clean", "chat"])
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
 
-    assert!(out.status.success(), "clean: {:?}", out.status);
-    assert!(
-        !root.join(".pot/threads/chat").exists(),
-        "per-thread project survived"
-    );
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    for repo in ["rig", "ui"] {
+        assert_eq!(
+            registered(&stack, repo).len(),
+            1,
+            "{repo} still has a worktree"
+        );
+        assert!(
+            !has_branch(&stack, repo, "stack/chat"),
+            "{repo} kept the branch"
+        );
+    }
+    assert!(!stack.root().join("threads/chat").exists());
+    assert!(!stack.root().join(".pot/threads/chat").exists());
 }
 
 #[test]
 fn clean_refuses_a_running_thread() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let lists = clean_thread(&stack);
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
     stack.project("chat", "chat");
 
     let out = stack
         .pot(&["clean", "chat"])
-        .env("LIST_JSON_DIR", &lists)
         .env("PROCESSES_RUNNING", "1")
         .output()
         .expect("run pot");
 
-    assert_eq!(out.status.code(), Some(1), "clean: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("is still running"), "{stderr}");
-    assert!(stderr.contains("pot down chat --thread chat"), "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("is still running"), "{err}");
+    assert!(err.contains("pot down chat --thread chat"), "{err}");
     assert!(
-        stack
-            .calls()
-            .iter()
-            .all(|call| !call.argv.iter().any(|arg| arg == "remove")),
-        "clean removed a running thread: {:?}",
-        stack.calls()
-    );
-    assert!(root.join("threads/chat/rig").is_dir(), "clean removed rig");
-    assert!(
-        root.join(".pot/threads/chat").is_dir(),
-        "clean removed the project"
+        stack.worktree("chat", "rig").is_dir(),
+        "a running thread was removed"
     );
 }
 
 #[test]
 fn a_dirty_thread_is_refused_and_nothing_is_removed() {
-    let stack = Stack::new();
-    let root = stack.root();
-    stack.thread("chat", &["rig", "ui"]);
-    let lists = stack.list_fixtures(&[
-        (
-            "rig",
-            list_payload(
-                &root.join("repos/rig"),
-                &root.join("threads/chat/rig"),
-                "stack/chat",
-                0,
-                Changes::UNTRACKED,
-            ),
-        ),
-        (
-            "ui",
-            list_payload(
-                &root.join("repos/ui"),
-                &root.join("threads/chat/ui"),
-                "stack/chat",
-                0,
-                Changes::MODIFIED,
-            ),
-        ),
-    ]);
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig", "ui"]);
+    std::fs::write(stack.worktree("chat", "rig").join("README"), "edit\n").expect("modify");
+    std::fs::write(stack.worktree("chat", "ui").join("new.txt"), "new\n").expect("untracked");
 
-    let out = stack
-        .pot(&["clean", "chat"])
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
 
-    assert_eq!(out.status.code(), Some(1), "clean: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("rig"), "{stderr}");
-    assert!(stderr.contains("ui"), "{stderr}");
-
-    let removed: Vec<Vec<String>> = stack
-        .calls()
-        .into_iter()
-        .map(|call| call.argv)
-        .filter(|argv| argv.iter().any(|arg| arg == "remove"))
-        .collect();
-    assert!(removed.is_empty(), "removed anyway: {removed:?}");
-    assert!(root.join("threads/chat/rig").is_dir(), "rig was deleted");
-    assert!(root.join("threads/chat/ui").is_dir(), "ui was deleted");
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("dirty worktrees: rig, ui"), "{err}");
+    assert!(stack.worktree("chat", "rig").is_dir());
+    assert!(has_branch(&stack, "rig", "stack/chat"));
 }
 
 #[test]
 fn force_removes_a_dirty_thread() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let wt = stack.wt.display().to_string();
-    stack.thread("chat", &["rig", "ui"]);
-    let lists = stack.list_fixtures(&[
-        (
-            "rig",
-            list_payload(
-                &root.join("repos/rig"),
-                &root.join("threads/chat/rig"),
-                "stack/chat",
-                0,
-                Changes::MODIFIED,
-            ),
-        ),
-        (
-            "ui",
-            list_payload(
-                &root.join("repos/ui"),
-                &root.join("threads/chat/ui"),
-                "stack/chat",
-                0,
-                Changes::UNTRACKED,
-            ),
-        ),
-    ]);
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    std::fs::write(stack.worktree("chat", "rig").join("README"), "edit\n").expect("modify");
 
     let out = stack
         .pot(&["clean", "chat", "--force"])
-        .env("LIST_JSON_DIR", &lists)
         .output()
         .expect("run pot");
 
-    assert!(
-        out.status.success(),
-        "clean --force: {:?}\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let removes: Vec<Vec<String>> = stack
-        .calls()
-        .into_iter()
-        .map(|call| call.argv)
-        .filter(|argv| argv.iter().any(|arg| arg == "remove"))
-        .collect();
-    let expected = vec![
-        remove_call(
-            &wt,
-            &root.join("repos/rig").display().to_string(),
-            "stack/chat",
-        ),
-        remove_call(
-            &wt,
-            &root.join("repos/ui").display().to_string(),
-            "stack/chat",
-        ),
-    ];
-    assert_eq!(removes, expected);
-    assert!(
-        !root.join("threads/chat").exists(),
-        "thread directory survived"
-    );
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(!stack.root().join("threads/chat").exists());
+    assert!(!has_branch(&stack, "rig", "stack/chat"));
 }
 
 #[test]
 fn dry_run_prints_the_commands_and_removes_nothing() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let wt = stack.wt.display().to_string();
-    let lists = clean_thread(&stack);
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    let clone = stack.clone_dir("rig").display().to_string();
+    let path = std::fs::canonicalize(stack.worktree("chat", "rig"))
+        .expect("canonical")
+        .display()
+        .to_string();
 
     let out = stack
         .pot(&["clean", "chat", "--dry-run"])
-        .env("LIST_JSON_DIR", &lists)
         .output()
         .expect("run pot");
 
-    assert!(out.status.success(), "clean --dry-run: {:?}", out.status);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let expected = format!(
-        "{}\n{}\nrm -rf {}\n",
-        pot::exec::shell_join(&remove_call(
-            &wt,
-            &root.join("repos/rig").display().to_string(),
-            "stack/chat",
-        )),
-        pot::exec::shell_join(&remove_call(
-            &wt,
-            &root.join("repos/ui").display().to_string(),
-            "stack/chat",
-        )),
-        root.join("threads/chat").display(),
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    let printed: Vec<String> = stdout(&out).lines().map(str::to_string).collect();
+    assert_eq!(
+        printed,
+        vec![
+            format!("git -C {clone} worktree remove --force {path}"),
+            format!("git -C {clone} branch -D -- stack/chat"),
+            format!("rm -rf {}", stack.root().join("threads/chat").display()),
+        ]
     );
-    assert_eq!(stdout, expected);
+    assert!(stack.worktree("chat", "rig").is_dir());
+    assert!(has_branch(&stack, "rig", "stack/chat"));
+}
 
-    let removed: Vec<Vec<String>> = stack
-        .calls()
-        .into_iter()
-        .map(|call| call.argv)
-        .filter(|argv| argv.iter().any(|arg| arg == "remove"))
-        .collect();
-    assert!(removed.is_empty(), "dry run removed: {removed:?}");
-    assert!(root.join("threads/chat/rig").is_dir(), "rig was deleted");
-    assert!(root.join("threads/chat/ui").is_dir(), "ui was deleted");
+#[test]
+fn unmerged_commits_block_clean_without_force() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig", "ui"]);
+    stack.commit(&stack.worktree("chat", "ui"), "work.txt", "w\n", "work");
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("commits not on the repo's ref: ui"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(has_branch(&stack, "ui", "stack/chat"));
+}
+
+#[test]
+fn force_removes_a_thread_with_unmerged_commits() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    stack.commit(&stack.worktree("chat", "rig"), "work.txt", "w\n", "work");
+
+    let out = stack
+        .pot(&["clean", "chat", "--force"])
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(!has_branch(&stack, "rig", "stack/chat"));
+}
+
+#[test]
+fn a_squash_merged_thread_is_cleaned_without_force() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    let head = stack.commit(&stack.worktree("chat", "rig"), "work.txt", "w\n", "work");
+    let clone = stack.clone_dir("rig");
+    stack.git(&clone, &["merge", "--squash", "-q", &head]);
+    stack.git(&clone, &["commit", "-q", "-m", "squash"]);
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(!has_branch(&stack, "rig", "stack/chat"));
+}
+
+#[test]
+fn a_partly_merged_thread_still_needs_force() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    let rig = stack.worktree("chat", "rig");
+    let first = stack.commit(&rig, "a.txt", "a\n", "a");
+    stack.commit(&rig, "b.txt", "b\n", "b");
+    let clone = stack.clone_dir("rig");
+    stack.git(&clone, &["merge", "--squash", "-q", &first]);
+    stack.git(&clone, &["commit", "-q", "-m", "squash a"]);
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(has_branch(&stack, "rig", "stack/chat"));
+}
+
+#[test]
+fn a_detached_worktree_is_removed_by_path_without_deleting_a_branch() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    let rig = stack.worktree("chat", "rig");
+    stack.git(&rig, &["checkout", "-q", "--detach"]);
+
+    let dry = stack
+        .pot(&["clean", "chat", "--dry-run"])
+        .output()
+        .expect("run pot");
+    assert!(!stdout(&dry).contains("branch -D"), "{}", stdout(&dry));
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert_eq!(registered(&stack, "rig").len(), 1);
+    assert!(
+        has_branch(&stack, "rig", "stack/chat"),
+        "the branch is not the worktree's"
+    );
+}
+
+#[test]
+fn a_worktree_whose_directory_is_gone_is_pruned_not_refused() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig", "ui"]);
+    std::fs::remove_dir_all(stack.worktree("chat", "ui")).expect("delete ui worktree");
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert_eq!(registered(&stack, "ui").len(), 1, "ui was not pruned");
+    assert!(
+        stderr(&out).contains("pruning the missing worktree"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        has_branch(&stack, "ui", "stack/chat"),
+        "pot cannot inspect it, so it keeps it"
+    );
+}
+
+#[test]
+fn a_directory_that_is_not_a_worktree_blocks_clean() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    stack.bare_thread_dir("chat", &["old-repo"]);
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("not worktrees of their repo: old-repo"),
+        "{err}"
+    );
+    assert!(stack.worktree("chat", "rig").is_dir());
+}
+
+#[test]
+fn clean_through_a_symlinked_root_still_refuses_a_dirty_thread() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    std::fs::write(stack.worktree("chat", "rig").join("README"), "edit\n").expect("modify");
+    let link = stack.root().with_extension("link");
+    std::os::unix::fs::symlink(stack.root(), &link).expect("symlink root");
+
+    let out = stack
+        .pot(&["clean", "chat"])
+        .env("POT_ROOT", &link)
+        .output()
+        .expect("run pot");
+
+    let _ = std::fs::remove_file(&link);
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("dirty worktrees: rig"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
 fn unknown_thread_is_a_usage_error() {
-    let stack = Stack::new();
+    let stack = Stack::real();
 
     let out = stack.pot(&["clean", "nope"]).output().expect("run pot");
 
-    assert_eq!(out.status.code(), Some(2), "clean: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("unknown thread 'nope'"), "{stderr}");
-    assert!(stack.calls().is_empty(), "clean ran wt");
+    assert_eq!(out.status.code(), Some(2), "stderr:\n{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("unknown thread 'nope'"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
 fn a_thread_name_that_is_a_path_is_refused() {
-    let stack = Stack::new();
-    let root = stack.root();
-    stack.thread("chat", &["rig"]);
-    std::fs::create_dir_all(root.join("escape/rig")).expect("create outside dir");
+    let stack = Stack::real();
+    std::fs::create_dir_all(stack.root().join("escape")).expect("mkdir");
 
     let out = stack
         .pot(&["clean", "../escape"])
         .output()
         .expect("run pot");
 
-    assert_eq!(out.status.code(), Some(2), "clean: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("unknown thread '../escape'"), "{stderr}");
-    assert!(stack.calls().is_empty(), "clean ran wt");
-    assert!(root.join("escape/rig").is_dir(), "deleted outside threads/");
-}
-
-#[test]
-fn unmerged_commits_block_clean_without_force() {
-    let stack = Stack::new();
-    let root = stack.root();
-    stack.thread("chat", &["rig", "ui"]);
-    let lists = stack.list_fixtures(&[
-        (
-            "rig",
-            list_payload(
-                &root.join("repos/rig"),
-                &root.join("threads/chat/rig"),
-                "stack/chat",
-                0,
-                Changes::CLEAN,
-            ),
-        ),
-        (
-            "ui",
-            list_payload(
-                &root.join("repos/ui"),
-                &root.join("threads/chat/ui"),
-                "stack/chat",
-                2,
-                Changes::CLEAN,
-            ),
-        ),
-    ]);
-
-    let out = stack
-        .pot(&["clean", "chat"])
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
-
-    assert_eq!(out.status.code(), Some(1), "clean: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("commits not on the default branch: ui"),
-        "{stderr}"
-    );
-    assert!(root.join("threads/chat/ui").is_dir(), "clean removed ui");
-    assert!(
-        stack
-            .calls()
-            .iter()
-            .all(|call| !call.argv.iter().any(|arg| arg == "remove")),
-        "clean ran remove despite unmerged commits: {:?}",
-        stack.calls()
-    );
-}
-
-#[test]
-fn force_removes_a_thread_with_unmerged_commits() {
-    let stack = Stack::new();
-    let root = stack.root();
-    stack.thread("chat", &["rig"]);
-    let lists = stack.list_fixtures(&[(
-        "rig",
-        list_payload(
-            &root.join("repos/rig"),
-            &root.join("threads/chat/rig"),
-            "stack/chat",
-            2,
-            Changes::CLEAN,
-        ),
-    )]);
-
-    let out = stack
-        .pot(&["clean", "chat", "--force"])
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
-
-    assert!(out.status.success(), "clean: {:?}", out.status);
-    assert!(!root.join("threads/chat").exists(), "thread survived");
-}
-
-#[test]
-fn a_directory_with_no_worktree_row_blocks_clean() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let lists = clean_thread(&stack);
-    let stray = root.join("threads/chat/old-repo");
-    std::fs::create_dir_all(&stray).expect("stray dir");
-    std::fs::write(stray.join("notes.txt"), "untracked").expect("stray file");
-
-    let out = stack
-        .pot(&["clean", "chat"])
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
-
-    assert_eq!(out.status.code(), Some(1), "clean: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("old-repo"), "{stderr}");
-    let removed: Vec<Vec<String>> = stack
-        .calls()
-        .into_iter()
-        .map(|call| call.argv)
-        .filter(|argv| argv.iter().any(|arg| arg == "remove"))
-        .collect();
-    assert!(removed.is_empty(), "removed anyway: {removed:?}");
-    assert!(stray.join("notes.txt").is_file(), "stray dir was deleted");
-    assert!(root.join("threads/chat/rig").is_dir(), "rig was deleted");
-
-    let out = stack
-        .pot(&["clean", "chat", "--force"])
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
-
-    assert!(
-        out.status.success(),
-        "clean --force: {:?}\n{}",
-        out.status,
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!root.join("threads/chat").exists(), "thread survived clean");
-}
-
-#[cfg(unix)]
-#[test]
-fn clean_through_a_symlinked_root_still_refuses_a_dirty_thread() {
-    let stack = Stack::new();
-    let root = stack.root();
-    let link = root.join("link");
-    std::os::unix::fs::symlink(root, &link).expect("symlink");
-    stack.thread("chat", &["rig"]);
-    let lists = stack.list_fixtures(&[(
-        "rig",
-        list_payload(
-            &root.join("repos/rig"),
-            &root.join("threads/chat/rig"),
-            "stack/chat",
-            0,
-            Changes::MODIFIED,
-        ),
-    )]);
-
-    let out = stack
-        .pot(&["clean", "chat"])
-        .env("POT_ROOT", &link)
-        .env("LIST_JSON_DIR", &lists)
-        .output()
-        .expect("run pot");
-
-    assert_eq!(out.status.code(), Some(1), "clean: {:?}", out.status);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("rig"), "{stderr}");
-    assert!(
-        root.join("threads/chat/rig").is_dir(),
-        "dirty worktree was deleted"
-    );
+    assert_eq!(out.status.code(), Some(2), "stderr:\n{}", stderr(&out));
+    assert!(stack.root().join("escape").exists());
 }
