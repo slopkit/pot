@@ -1,8 +1,13 @@
 {
   pkgs,
+  inputs,
   ...
 }:
 {
+  # `cram dev` for this checkout: rebuilds and releases pot locally whenever
+  # tracked files change and puts the latest build on PATH as `pot`.
+  imports = [ "${inputs.cram}/nix/devenv-module.nix" ];
+
   languages.rust = {
     enable = true;
     # nixpkgs provides Rust here; rust-toolchain.toml pins rustup outside Nix.
