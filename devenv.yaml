@@ -1,3 +1,9 @@
 inputs:
   nixpkgs:
     url: github:cachix/devenv-nixpkgs/rolling
+  # `cram dev`: rebuilds and releases pot locally whenever tracked files change
+  # and puts the latest build on PATH as `pot`. See nix/devenv-module.nix in
+  # cram. A stack that imports this devenv overrides the input with its cram
+  # worktree.
+  cram:
+    url: git+https://gitlab.techtailors.net/slopkit/cram
