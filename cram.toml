@@ -15,3 +15,5 @@ domain = "pot.slopkit.dev"
 channels = ["stable"]
 flake = ".#cram"
 bin = "bin/pot"
+# `cram bump pot <part>` rewrites these together with `version` above.
+version_files = ["Cargo.toml", "Cargo.lock"]
