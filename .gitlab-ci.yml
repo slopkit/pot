@@ -11,6 +11,7 @@ include:
       config: cram.toml
       website_project: slopkit/pot-website
       website_token: CRAM_WEBSITE_TOKEN
+      push_token: CRAM_PUSH_TOKEN
 
 test:
   stage: test
@@ -18,20 +19,6 @@ test:
     - nix develop -c cargo test --locked
     - nix develop -c cargo clippy --all-targets -- -D warnings
     - nix develop -c cargo fmt --check
-    - |
-      if [ -n "${CI_COMMIT_TAG:-}" ]; then
-        tag_version="${CI_COMMIT_TAG##*-v}"
-        cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-        cram_version="$(sed -n 's/^version = "\(.*\)"/\1/p' cram.toml | head -1)"
-        test "$tag_version" = "$cargo_version" || {
-          echo "tag $CI_COMMIT_TAG does not match Cargo.toml version $cargo_version" >&2
-          exit 1
-        }
-        test "$tag_version" = "$cram_version" || {
-          echo "tag $CI_COMMIT_TAG does not match cram.toml version $cram_version" >&2
-          exit 1
-        }
-      fi
 
 build:
   stage: build

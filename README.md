@@ -33,9 +33,13 @@ pot 0.5.0
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
 
-A release tag looks like `pot-v0.5.0`. Its version must match the `version` in `Cargo.toml` and `cram.toml`. The test stage fails when either file disagrees, so a tagged build cannot ship under the wrong version.
-
 Building with cargo outside Nix needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides a Rust that meets that minimum, plus `curl`, `jq`, and `git`, but not `devenv`. `bash tests/e2e.sh` needs `git`, `devenv`, and `curl` on `PATH` and exits 0 with `skip: missing from PATH: devenv` without them; `devenv shell` has all three. `cargo test --locked` runs the suite in either shell, and from `devenv shell` `bash tests/e2e.sh` runs the end-to-end script against real `git` and `devenv`.
+
+### Releasing
+
+A release tag looks like `pot-v0.5.0`. Its version must match `cram.toml`, `Cargo.toml` and `Cargo.lock`; `cram:release` runs `cram version check` before it builds, so a tag whose version disagrees fails.
+
+To cut a release, run a pipeline on `main` with the variable `CRAM_BUMP_PART` set to `patch`, `minor` or `major`, then play the manual `cram:bump` job. It runs `cram bump`, commits `cram.toml`, `Cargo.toml` and `Cargo.lock`, tags `pot-vX.Y.Z` and pushes both with `CRAM_PUSH_TOKEN`; the tag pipeline builds and publishes the artifact. Write the `CHANGELOG.md` entry before the bump.
 
 ## Write a manifest
 
