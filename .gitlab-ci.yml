@@ -10,6 +10,7 @@ include:
       app: pot
       config: cram.toml
       website_project: slopkit/pot-website
+      website_root: public
       website_token: CRAM_WEBSITE_TOKEN
       push_token: CRAM_PUSH_TOKEN
 
