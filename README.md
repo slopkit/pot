@@ -4,42 +4,32 @@
 
 # pot
 
+**One thread, one branch, one devenv per task, across every repo in your stack.**
+
 pot runs a stack of repositories as one devenv environment, with a separate branch and worktree per task. A task is a thread: one branch in every repo, one worktree per repo under `threads/<thread>/`, and its own devenv project under `.pot/threads/<thread>/`. Threads do not share a process manager, ports, or `.devenv` state, so two tasks can run at the same time.
 
 pot owns the stack manifest, the thread layout, and the thread worktrees. It calls `devenv` for environments and processes, and `git` for worktrees and branches. With `worktree_backend = "twig"`, git-twig, which is linked into pot, creates the worktrees; git still checks, lists, and removes them.
 
-## Requirements
+> pot is pre-alpha. Expect breakage, and please [open an issue](https://github.com/slopkit/pot/issues) when you hit it.
 
-- `git` 2.38 or newer (`pot clean` and `pot status` use `git merge-tree --write-tree`)
-- Linux or WSL2. macOS should work but is untested. Native Windows is not supported; run pot inside WSL2, with the stack on the Linux filesystem rather than under `/mnt/c`.
-- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs devenv 2.4 or newer on `PATH`.
+Why it exists: [Working with multiple repositories, the easy way](https://wito.dev/blog/working-with-multiple-repositories/).
 
-The released `pot` artifact is a cram binary that carries `pot` (with git-twig linked in) and devenv 2.4 or newer. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
-
-devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
-
-`pot doctor` checks these tools and the git version, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
-
-## Build
-
-From a checkout, with Nix installed:
+## Quick start
 
 ```console
-$ nix build .#pot              # pot only; uses devenv from PATH
-$ nix build .#cram             # the release bundle: pot + devenv
-$ ./result/bin/pot --version
-pot 0.5.0
+$ curl -fsSL https://pot.slopkit.dev/install.sh | sh
 ```
 
-CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
+The installer puts the newest stable release on `PATH`. The release is Linux x86_64 (or WSL2) and carries devenv, so you only need Git 2.38 or newer, curl, and network access. [pot.slopkit.dev/start](https://pot.slopkit.dev/start/) walks through a demo stack: a Rust API and an Astro app started from one manifest.
 
-Building with cargo outside Nix needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides a Rust that meets that minimum, plus `curl`, `jq`, and `git`, but not `devenv`. `bash tests/e2e.sh` needs `git`, `devenv`, and `curl` on `PATH` and exits 0 with `skip: missing from PATH: devenv` without them; `devenv shell` has all three. `cargo test --locked` runs the suite in either shell, and from `devenv shell` `bash tests/e2e.sh` runs the end-to-end script against real `git` and `devenv`.
+pot works best on a copy-on-write filesystem such as btrfs or XFS. With `copy_ignored_from` set, a new thread's `node_modules` and build caches are copied as reflinks there, so it starts warm and costs almost no extra disk. On ext4 the same copy is a full copy.
 
-### Releasing
+To use pot on your own repos, write a manifest, then run two threads side by side:
 
-A release tag looks like `pot-v0.5.0`. Its version must match `cram.toml`, `Cargo.toml` and `Cargo.lock`; `cram:release` runs `cram version check` before it builds, so a tag whose version disagrees fails.
-
-To cut a release, run a pipeline on `main` with the variable `CRAM_BUMP_PART` set to `patch`, `minor` or `major`, then play the manual `cram:bump` job. It runs `cram bump`, commits `cram.toml`, `Cargo.toml` and `Cargo.lock`, tags `pot-vX.Y.Z` and pushes both with `CRAM_PUSH_TOKEN`; the tag pipeline builds and publishes the artifact. Write the `CHANGELOG.md` entry before the bump.
+```console
+$ pot up app --thread fix-login
+$ pot up app --thread new-billing   # in another terminal
+```
 
 ## Write a manifest
 
@@ -139,6 +129,39 @@ $ pot up chat --thread bob
 ```
 
 Both threads use the same profile but have separate project directories, so each has its own ports and process manager. Stop one with `pot down chat --thread alice`, then remove it with `pot clean alice`.
+
+## Requirements
+
+- `git` 2.38 or newer (`pot clean` and `pot status` use `git merge-tree --write-tree`)
+- Linux or WSL2. macOS should work but is untested. Native Windows is not supported; run pot inside WSL2, with the stack on the Linux filesystem rather than under `/mnt/c`.
+- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs devenv 2.4 or newer on `PATH`.
+
+The released `pot` artifact is a cram binary that carries `pot` (with git-twig linked in) and devenv 2.4 or newer. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
+
+devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
+
+`pot doctor` checks these tools and the git version, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
+
+## Build
+
+From a checkout, with Nix installed:
+
+```console
+$ nix build .#pot              # pot only; uses devenv from PATH
+$ nix build .#cram             # the release bundle: pot + devenv
+$ ./result/bin/pot --version
+pot 0.5.0
+```
+
+CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
+
+Building with cargo outside Nix needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides a Rust that meets that minimum, plus `curl`, `jq`, and `git`, but not `devenv`. `bash tests/e2e.sh` needs `git`, `devenv`, and `curl` on `PATH` and exits 0 with `skip: missing from PATH: devenv` without them; `devenv shell` has all three. `cargo test --locked` runs the suite in either shell, and from `devenv shell` `bash tests/e2e.sh` runs the end-to-end script against real `git` and `devenv`.
+
+### Releasing
+
+A release tag looks like `pot-v0.5.0`. Its version must match `cram.toml`, `Cargo.toml` and `Cargo.lock`; `cram:release` runs `cram version check` before it builds, so a tag whose version disagrees fails.
+
+To cut a release, run a pipeline on `main` with the variable `CRAM_BUMP_PART` set to `patch`, `minor` or `major`, then play the manual `cram:bump` job. It runs `cram bump`, commits `cram.toml`, `Cargo.toml` and `Cargo.lock`, tags `pot-vX.Y.Z` and pushes both with `CRAM_PUSH_TOKEN`; the tag pipeline builds and publishes the artifact. Write the `CHANGELOG.md` entry before the bump.
 
 ## Documentation
 
