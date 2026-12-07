@@ -21,8 +21,14 @@ E2E_DIR="${E2E_DIR:-/tmp/pot-e2e}"
 E2E_TIMEOUT="${E2E_TIMEOUT:-600}"
 E2E_BACKEND="${E2E_BACKEND:-git}"
 POT_BIN="$REPO_ROOT/target/debug/pot"
+# The stack repo's primary checkout and the default threads_dir beside it.
+STACK="$E2E_DIR/stack"
+THREADS="$E2E_DIR/stack.threads"
+T="$THREADS/e2e"
+T2="$THREADS/e2f"
 UP_LOG="$E2E_DIR/pot-up.log"
 UP_PID=""
+UP2_PID=""
 STOPPED=0
 
 # Keep the run hermetic: no inherited executable overrides.
@@ -95,6 +101,13 @@ assert_contains() {
   esac
 }
 
+# Stop a thread root's process manager, if it has one.
+stop_thread() {
+  [ -d "$1/.pot" ] || return 0
+  (cd "$1/.pot" &&
+    devenv --from "path:$1/profiles/chat" down >/dev/null 2>&1) || true
+}
+
 cleanup() {
   local status=$?
   trap - EXIT
@@ -103,9 +116,13 @@ cleanup() {
     kill "$UP_PID" 2>/dev/null || true
     wait "$UP_PID" 2>/dev/null || true
   fi
-  if [ "$STOPPED" -eq 0 ] && [ -d "$E2E_DIR/.pot/threads/e2e" ]; then
-    (cd "$E2E_DIR/.pot/threads/e2e" &&
-      devenv --from "path:$E2E_DIR/profiles/chat" down >/dev/null 2>&1) || true
+  if [ -n "$UP2_PID" ] && kill -0 "$UP2_PID" 2>/dev/null; then
+    kill "$UP2_PID" 2>/dev/null || true
+    wait "$UP2_PID" 2>/dev/null || true
+  fi
+  if [ "$STOPPED" -eq 0 ]; then
+    stop_thread "$T"
+    stop_thread "$T2"
   fi
 
   if [ "$status" -eq 0 ]; then
@@ -118,10 +135,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-process_port() {
-  (cd "$E2E_DIR/.pot/threads/e2e" &&
-    devenv --from "path:$E2E_DIR/profiles/chat" processes list 2>/dev/null) |
-    awk -v name="$1" '
+process_port() { # process_port <thread root> <process>
+  (cd "$1/.pot" &&
+    devenv --from "path:$1/profiles/chat" processes list 2>/dev/null) |
+    awk -v name="$2" '
       $1 == name {
         for (i = 1; i <= NF; i++) {
           if ($i ~ /^http:[0-9]+$/) {
@@ -190,20 +207,18 @@ ok "built target/debug/pot"
 # --- throwaway root --------------------------------------------------------
 
 # Stop anything a previous interrupted run left behind before deleting it.
-if [ -d "$E2E_DIR/.pot/threads/e2e" ]; then
-  (cd "$E2E_DIR/.pot/threads/e2e" &&
-    devenv --from "path:$E2E_DIR/profiles/chat" down >/dev/null 2>&1) || true
-fi
+stop_thread "$T"
+stop_thread "$T2"
 rm -rf "$E2E_DIR"
-mkdir -p "$E2E_DIR/src" "$E2E_DIR/profiles/chat"
+mkdir -p "$E2E_DIR/src" "$STACK/profiles/chat"
 
 make_repo a
 make_repo b
 
 # The first `pot up` must create the canonical clone it cannot find.
-rm -rf "$E2E_DIR/repos/b"
+rm -rf "$STACK/repos/b"
 
-cat >"$E2E_DIR/pot.toml" <<EOF
+cat >"$STACK/pot.toml" <<EOF
 [stack]
 default_branch = "main"
 worktree_backend = "$E2E_BACKEND"
@@ -221,7 +236,7 @@ repos = ["a", "b"]
 devenv_dir = "profiles/chat"
 EOF
 
-cat >"$E2E_DIR/profiles/chat/devenv.yaml" <<'YAML'
+cat >"$STACK/profiles/chat/devenv.yaml" <<'YAML'
 inputs:
   nixpkgs:
     url: github:cachix/devenv-nixpkgs/rolling
@@ -234,13 +249,21 @@ inputs:
 imports: [a, b]
 YAML
 
-cat >"$E2E_DIR/profiles/chat/devenv.nix" <<'NIX'
+cat >"$STACK/profiles/chat/devenv.nix" <<'NIX'
 { ... }:
 {
 }
 NIX
 
-ok "created stack root $E2E_DIR (worktree_backend = $E2E_BACKEND)"
+# The stack is a git repo, so each thread gets its own checkout of it.
+printf '/repos/\n/.pot/\n' >"$STACK/.gitignore"
+git -C "$STACK" init -q -b main
+git -C "$STACK" config user.email e2e@example.invalid
+git -C "$STACK" config user.name "pot e2e"
+git -C "$STACK" add .gitignore pot.toml profiles
+git -C "$STACK" commit -qm "stack"
+
+ok "created stack repo $STACK (worktree_backend = $E2E_BACKEND)"
 
 # `pot up` execs devenv, which needs a terminal for its TUI but not for a
 # plain foreground run; the log file below is not a TTY, so switch it off.
@@ -251,30 +274,33 @@ export DEVENV_TUI=false
 # Create the worktrees with a stubbed devenv so the marker can be changed in
 # the thread before any process starts.
 run "pot up materialized the thread (devenv stub)" \
-  env POT_ROOT="$E2E_DIR" POT_DEVENV=true "$POT_BIN" up chat --thread e2e
+  env POT_ROOT="$STACK" POT_DEVENV=true "$POT_BIN" up chat --thread e2e
 
 assert_contains "up logged the missing clone" "$LAST_OUT" "repo b: cloning"
-[ -d "$E2E_DIR/repos/b/.git" ] || die "pot up did not clone repos/b"
+[ -d "$STACK/repos/b/.git" ] || die "pot up did not clone repos/b"
 ok "pot up cloned the missing canonical repo"
 
-[ -d "$E2E_DIR/threads/e2e/a" ] || die "missing $E2E_DIR/threads/e2e/a"
-ok "threads/e2e/a exists"
-[ -d "$E2E_DIR/threads/e2e/b" ] || die "missing $E2E_DIR/threads/e2e/b"
-ok "threads/e2e/b exists"
+[ -f "$T/pot.toml" ] || die "pot up --thread e2e made no checkout at $T"
+ok "the thread has its own checkout of the stack"
+[ ! -e "$STACK/threads" ] || die "pot up wrote threads/ into the primary checkout"
+[ -d "$T/repos/a" ] || die "missing $T/repos/a"
+ok "repos/a exists"
+[ -d "$T/repos/b" ] || die "missing $T/repos/b"
+ok "repos/b exists"
 
 # The marker in the thread differs from the one committed on main, so a log
 # hit proves the process was evaluated from the thread worktree.
 marker="POT-E2E-MARKER-a-e2e"
-sed -i "s/POT-E2E-MARKER-a-canonical/$marker/" "$E2E_DIR/threads/e2e/a/devenv.nix"
-grep -q "$marker" "$E2E_DIR/threads/e2e/a/devenv.nix" ||
-  die "could not write $marker into threads/e2e/a/devenv.nix"
-! grep -q "$marker" "$E2E_DIR/repos/a/devenv.nix" ||
+sed -i "s/POT-E2E-MARKER-a-canonical/$marker/" "$T/repos/a/devenv.nix"
+grep -q "$marker" "$T/repos/a/devenv.nix" ||
+  die "could not write $marker into repos/a/devenv.nix"
+! grep -q "$marker" "$STACK/repos/a/devenv.nix" ||
   die "$marker leaked into the canonical clone"
 
 # --- start the real stack --------------------------------------------------
 
 (
-  exec env POT_ROOT="$E2E_DIR" "$POT_BIN" up chat --thread e2e
+  exec env POT_ROOT="$STACK" "$POT_BIN" up chat --thread e2e
 ) >>"$UP_LOG" 2>&1 &
 UP_PID=$!
 
@@ -289,8 +315,8 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     UP_PID=""
     die "pot up exited before the stack served (exit $status)"
   fi
-  port_a="$(process_port aweb)"
-  port_b="$(process_port bweb)"
+  port_a="$(process_port "$T" aweb)"
+  port_b="$(process_port "$T" bweb)"
   if [ -n "$port_a" ] && [ -n "$port_b" ] && [ "$port_a" != "$port_b" ] &&
     http_ok "$port_a" && http_ok "$port_b"; then
     ready=1
@@ -306,7 +332,7 @@ ok "bweb serves HTTP on :$port_b"
 
 # The status table is derived from the same real git state.
 run "pot status e2e lists both repos" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" status e2e
+  env POT_ROOT="$STACK" "$POT_BIN" status e2e
 status_out="$LAST_OUT"
 
 row_a="$(printf '%s\n' "$status_out" | awk '$2 == "a"')"
@@ -316,20 +342,77 @@ row_b="$(printf '%s\n' "$status_out" | awk '$2 == "b"')"
 assert_contains "status row a is on stack/e2e" "$row_a" "stack/e2e"
 assert_contains "status row b is on stack/e2e" "$row_b" "stack/e2e"
 assert_contains "status row a points at the thread worktree" "$row_a" \
-  "$E2E_DIR/threads/e2e/a"
+  "$T/repos/a"
 assert_contains "status row b points at the thread worktree" "$row_b" \
-  "$E2E_DIR/threads/e2e/b"
+  "$T/repos/b"
 
 run "devenv process log contains the thread marker" \
-  bash -c 'cd "$1/.pot/threads/e2e" &&
+  bash -c 'cd "$1/.pot" &&
     devenv --from "path:$1/profiles/chat" processes logs aweb -n 200 2>&1 | grep -F "$2"' \
-  _ "$E2E_DIR" "$marker"
+  _ "$T" "$marker"
 assert_contains "process log marker came from the thread worktree" "$LAST_OUT" "$marker"
+
+# --- a second thread, running at the same time ----------------------------
+
+(
+  exec env POT_ROOT="$STACK" "$POT_BIN" up chat --thread e2f
+) >>"$UP_LOG.e2f" 2>&1 &
+UP2_PID=$!
+
+port2_a=""
+port2_b=""
+ready=0
+deadline=$((SECONDS + E2E_TIMEOUT))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  if ! kill -0 "$UP2_PID" 2>/dev/null; then
+    tail -n 40 "$UP_LOG.e2f" >&2
+    die "pot up --thread e2f exited before its stack served"
+  fi
+  port2_a="$(process_port "$T2" aweb)"
+  port2_b="$(process_port "$T2" bweb)"
+  if [ -n "$port2_a" ] && [ -n "$port2_b" ] &&
+    http_ok "$port2_a" && http_ok "$port2_b"; then
+    ready=1
+    break
+  fi
+  sleep 2
+done
+[ "$ready" -eq 1 ] ||
+  die "timed out waiting for thread e2f (aweb=${port2_a:-?} bweb=${port2_b:-?})"
+ok "thread e2f serves on :$port2_a and :$port2_b"
+
+case " $port_a $port_b " in
+  *" $port2_a "* | *" $port2_b "*)
+    die "thread e2f reused a port of thread e2e ($port_a $port_b / $port2_a $port2_b)" ;;
+esac
+http_ok "$port_a" && http_ok "$port_b" || die "thread e2e stopped serving when e2f started"
+ok "both threads serve at once on separate ports"
+[ "$(git -C "$T2" rev-parse --abbrev-ref HEAD)" = "stack/e2f" ] ||
+  die "$T2 is not on stack/e2f"
+ok "thread e2f has its own checkout on stack/e2f"
+
+run "pot down stopped thread e2f" \
+  env POT_ROOT="$STACK" "$POT_BIN" down chat --thread e2f
+for _ in $(seq 1 30); do
+  kill -0 "$UP2_PID" 2>/dev/null || break
+  sleep 1
+done
+wait "$UP2_PID" 2>/dev/null
+UP2_PID=""
+http_ok "$port_a" || die "stopping e2f stopped e2e"
+ok "thread e2e still serves after e2f stopped"
+
+run "pot clean e2f removed the second thread" \
+  env POT_ROOT="$STACK" "$POT_BIN" clean e2f
+[ ! -e "$T2" ] || die "$T2 still exists"
+[ -z "$(git -C "$STACK" branch --list stack/e2f)" ] ||
+  die "the stack repo kept the merged branch stack/e2f"
+ok "the e2f checkout and its stack branch are gone"
 
 # --- stop ------------------------------------------------------------------
 
 run "pot down stopped the stack" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" down chat --thread e2e
+  env POT_ROOT="$STACK" "$POT_BIN" down chat --thread e2e
 STOPPED=1
 
 if [ -n "$UP_PID" ]; then
@@ -345,7 +428,7 @@ if http_ok "$port_a" || http_ok "$port_b"; then
   die "the stack still answers on :$port_a/:$port_b after pot down"
 fi
 ok "down kept the worktrees and stopped serving"
-[ -d "$E2E_DIR/threads/e2e/a" ] || die "pot down removed threads/e2e/a"
+[ -d "$T/repos/a" ] || die "pot down removed repos/a"
 
 # --- pull ------------------------------------------------------------------
 
@@ -364,13 +447,13 @@ advance_origin() { # advance_origin <repo> <marker> <message>
 # The sed edit is the thread's own work. Commit it so the preflight is clean,
 # and so the commit proves the replay keeps thread commits.
 run "committed the thread's devenv.nix edit on stack/e2e" \
-  git -C "$E2E_DIR/threads/e2e/a" commit -qam "thread marker"
+  git -C "$T/repos/a" commit -qam "thread marker"
 
 advance_origin a "advance a" "advance origin a"
 advance_origin b "advance b" "advance origin b"
 
 run "pot pull chat moved both pins and replayed the thread" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat
+  env POT_ROOT="$STACK" "$POT_BIN" pull chat
 pull_out="$LAST_OUT"
 assert_contains "pull fetched repo a" "$pull_out" "repo a: fetching origin main"
 assert_contains "pull replayed repo a" "$pull_out" "thread e2e repo a"
@@ -378,41 +461,41 @@ assert_contains "pull replayed repo b" "$pull_out" "thread e2e repo b"
 assert_contains "pull summarized the pins" "$pull_out" "2 pins updated, 0 already current, 1 threads replayed"
 
 for repo in a b; do
-  [ "$(git -C "$E2E_DIR/repos/$repo" rev-parse main)" = \
+  [ "$(git -C "$STACK/repos/$repo" rev-parse main)" = \
     "$(git -C "$E2E_DIR/src/$repo" rev-parse main)" ] ||
     die "repos/$repo main did not reach its origin"
   ok "repos/$repo main equals origin/$repo main"
 done
 
-thread_log="$(git -C "$E2E_DIR/threads/e2e/a" log --format=%s stack/e2e)"
+thread_log="$(git -C "$T/repos/a" log --format=%s stack/e2e)"
 assert_contains "the replayed thread keeps the upstream commit" "$thread_log" "advance origin a"
 assert_contains "the replayed thread keeps its own commit" "$thread_log" "thread marker"
-[ "$(git -C "$E2E_DIR/threads/e2e/a" rev-list --count stack/e2e..main)" = "0" ] ||
+[ "$(git -C "$T/repos/a" rev-list --count stack/e2e..main)" = "0" ] ||
   die "stack/e2e is behind main after the pull"
 ok "stack/e2e is behind main by 0 commits"
 
 run "pot status reports the pulled thread clean" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" status e2e
+  env POT_ROOT="$STACK" "$POT_BIN" status e2e
 row_a="$(printf '%s\n' "$LAST_OUT" | awk '$2 == "a"')"
 assert_contains "status row a is clean after the pull" "$row_a" " clean "
 
 # --- pull one repo ---------------------------------------------------------
 
 advance_origin a "advance a again" "advance origin a again"
-b_before="$(git -C "$E2E_DIR/repos/b" rev-parse main)"
+b_before="$(git -C "$STACK/repos/b" rev-parse main)"
 
 run "pot pull chat a moved only repo a" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+  env POT_ROOT="$STACK" "$POT_BIN" pull chat a
 pull_out="$LAST_OUT"
 assert_contains "the one-repo pull fetched a" "$pull_out" "repo a: fetching origin main"
 case "$pull_out" in
   *"repo b: fetching"*) die "pot pull chat a fetched repo b: $pull_out" ;;
 esac
 ok "pot pull chat a left repo b alone"
-[ "$(git -C "$E2E_DIR/repos/a" rev-parse main)" = \
+[ "$(git -C "$STACK/repos/a" rev-parse main)" = \
   "$(git -C "$E2E_DIR/src/a" rev-parse main)" ] ||
   die "repos/a main did not reach its origin"
-[ "$(git -C "$E2E_DIR/repos/b" rev-parse main)" = "$b_before" ] ||
+[ "$(git -C "$STACK/repos/b" rev-parse main)" = "$b_before" ] ||
   die "repos/b main moved on a one-repo pull"
 ok "only repo a moved"
 
@@ -423,22 +506,22 @@ sed -i "s/POT-E2E-MARKER-a-canonical/POT-E2E-MARKER-a-upstream/" \
 git -C "$E2E_DIR/src/a" commit -qam "conflict with the thread marker"
 
 run_fails "pot pull named a conflicting rebase" 1 \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+  env POT_ROOT="$STACK" "$POT_BIN" pull chat a
 assert_contains "the conflict names repo a" "$LAST_OUT" "repo a"
 assert_contains "the conflict explains how to continue" "$LAST_OUT" "rebase --continue"
 
 # A linked worktree keeps its rebase state in the main clone's
 # .git/worktrees/<name>, so ask git for the path rather than assuming it.
-rebase_dir="$(git -C "$E2E_DIR/threads/e2e/a" rev-parse --git-path rebase-merge)"
+rebase_dir="$(git -C "$T/repos/a" rev-parse --git-path rebase-merge)"
 case "$rebase_dir" in
   /*) ;;
-  *) rebase_dir="$E2E_DIR/threads/e2e/a/$rebase_dir" ;;
+  *) rebase_dir="$T/repos/a/$rebase_dir" ;;
 esac
 [ -d "$rebase_dir" ] || die "the conflicted worktree is not mid-rebase ($rebase_dir)"
 ok "the conflicted worktree is mid-rebase"
 
 run "git rebase --abort restored the worktree" \
-  git -C "$E2E_DIR/threads/e2e/a" rebase --abort
+  git -C "$T/repos/a" rebase --abort
 [ ! -d "$rebase_dir" ] || die "the abort left the rebase in progress"
 ok "rebase --abort left a clean worktree"
 
@@ -450,57 +533,60 @@ run "reverted the conflicting upstream change" \
 # --- dirty state -----------------------------------------------------------
 
 # A dirty unselected worktree does not block: b is dirty, a is selected.
-echo dirty >"$E2E_DIR/threads/e2e/b/untracked.txt"
+echo dirty >"$T/repos/b/untracked.txt"
 advance_origin a "advance a past the conflict" "advance origin a past the conflict"
 run "a dirty repo b does not block pot pull chat a" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+  env POT_ROOT="$STACK" "$POT_BIN" pull chat a
 
 # A dirty selected worktree stops the run before the canonical ref moves.
-echo dirty >"$E2E_DIR/threads/e2e/a/untracked.txt"
+echo dirty >"$T/repos/a/untracked.txt"
 advance_origin a "advance a again after the conflict" "advance origin a after the conflict"
-a_before="$(git -C "$E2E_DIR/repos/a" rev-parse main)"
+a_before="$(git -C "$STACK/repos/a" rev-parse main)"
 run_fails "pot pull refused the dirty a worktree" 1 \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a
+  env POT_ROOT="$STACK" "$POT_BIN" pull chat a
 assert_contains "the refusal names repo a" "$LAST_OUT" "dirty worktrees in selected repos: a"
-[ "$(git -C "$E2E_DIR/repos/a" rev-parse main)" = "$a_before" ] ||
+[ "$(git -C "$STACK/repos/a" rev-parse main)" = "$a_before" ] ||
   die "a dirty worktree let the canonical a ref move"
 ok "the dirty refusal left the canonical a ref where it was"
-rm -f "$E2E_DIR/threads/e2e/a/untracked.txt"
+rm -f "$T/repos/a/untracked.txt"
 
 # --- dry run ---------------------------------------------------------------
 
 advance_origin a "advance a for the dry run" "advance origin a for the dry run"
-a_before="$(git -C "$E2E_DIR/repos/a" rev-parse main)"
-thread_before="$(git -C "$E2E_DIR/threads/e2e/a" rev-parse stack/e2e)"
+a_before="$(git -C "$STACK/repos/a" rev-parse main)"
+thread_before="$(git -C "$T/repos/a" rev-parse stack/e2e)"
 
 run "pot pull chat a --dry-run printed the commands" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" pull chat a --dry-run
+  env POT_ROOT="$STACK" "$POT_BIN" pull chat a --dry-run
 assert_contains "the dry run printed the fetch" "$LAST_OUT" "fetch origin main"
 assert_contains "the dry run printed the rebase" "$LAST_OUT" "rebase main"
-[ "$(git -C "$E2E_DIR/repos/a" rev-parse main)" = "$a_before" ] ||
+[ "$(git -C "$STACK/repos/a" rev-parse main)" = "$a_before" ] ||
   die "the dry run moved the canonical a ref"
-[ "$(git -C "$E2E_DIR/threads/e2e/a" rev-parse stack/e2e)" = "$thread_before" ] ||
+[ "$(git -C "$T/repos/a" rev-parse stack/e2e)" = "$thread_before" ] ||
   die "the dry run moved the thread branch"
 ok "the dry run moved no ref"
 
 # --- clean -----------------------------------------------------------------
 
-echo dirty >"$E2E_DIR/threads/e2e/a/untracked.txt"
+echo dirty >"$T/repos/a/untracked.txt"
 
 run_fails "pot clean e2e refused a dirty thread" 1 \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" clean e2e
+  env POT_ROOT="$STACK" "$POT_BIN" clean e2e
 assert_contains "clean refusal names repo a" "$LAST_OUT" "dirty worktrees: a"
-[ -d "$E2E_DIR/threads/e2e/a" ] || die "pot clean removed a dirty worktree"
-ok "clean refusal left threads/e2e/a in place"
+[ -d "$T/repos/a" ] || die "pot clean removed a dirty worktree"
+ok "clean refusal left repos/a in place"
 
 run "pot clean e2e --force removed the thread" \
-  env POT_ROOT="$E2E_DIR" "$POT_BIN" clean e2e --force
+  env POT_ROOT="$STACK" "$POT_BIN" clean e2e --force
 
-[ ! -e "$E2E_DIR/threads/e2e" ] || die "$E2E_DIR/threads/e2e still exists"
-ok "threads/e2e is gone"
+[ ! -e "$T" ] || die "$T still exists"
+ok "the thread root is gone"
+[ -z "$(git -C "$STACK" branch --list stack/e2e)" ] ||
+  die "the stack repo kept the merged branch stack/e2e"
+ok "the stack repo has no stack/e2e branch"
 
 for repo in a b; do
-  branches="$(git -C "$E2E_DIR/repos/$repo" branch --list 'stack/e2e')"
+  branches="$(git -C "$STACK/repos/$repo" branch --list 'stack/e2e')"
   [ -z "$branches" ] || die "repos/$repo still has branch stack/e2e: $branches"
   ok "repos/$repo has no stack/e2e branch"
 done

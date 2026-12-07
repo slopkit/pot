@@ -28,21 +28,32 @@ the thread worktrees through git's porcelain commands (see
 1. **One thread, one branch name, every repo.** A thread is identified by a
    branch (`stack/<thread>` by default). git forbids the same branch in two
    worktrees of one repo, so the branch *is* the thread id.
-2. **Threads live in one directory.** `threads/<thread>/<repo>` holds every
-   worktree of that thread. `repos/<name>` holds the canonical clone.
-3. **Each thread has its own devenv project.** `.pot/threads/<thread>` is the
+2. **One thread per thread root.** A thread root is a linked worktree of the
+   stack repo, so it carries its own `pot.toml` and `profiles/`. Its
+   `repos/<name>` are the thread's worktrees. The primary checkout (the stack
+   repo's main worktree) holds the canonical clones at `repos/<name>` and may
+   hold one thread of its own, with the clones switched to its branch. No
+   directory holds two threads, so an agent started in a thread root sees one
+   thread. This is layout, not confinement: pot is not a sandbox
+   ([ADR 0002](adr/0002-one-thread-per-thread-root.md)).
+3. **Each thread has its own devenv project.** `<thread root>/.pot` is the
    working directory for that thread's devenv commands. It holds `.devenv`,
    `devenv.lock`, the process manager state, and a `profile` marker. Two
    threads of one profile can run at the same time without sharing ports or
    processes.
-4. **No worktree state file.** A thread's worktree state is derived: the
-   directories that exist, plus `git worktree list --porcelain -z` and
-   `git status --porcelain=v2` per repo. The profile
-   marker under `.pot` records which profile started the thread; it does not
-   describe worktree state.
+4. **No thread registry of pot's own.** Thread roots are found from git's
+   worktree registry of the stack repo, read from disk (`.git`, `commondir`,
+   `worktrees/<id>/gitdir` and `HEAD`, per gitrepository-layout(5)), so roots
+   made by T3, by hand with `git worktree add`, or by `pot new` are all
+   threads. A thread's name is its root's directory name. Its worktree state is
+   derived: the directories that exist, plus `git worktree list --porcelain -z`
+   and `git status --porcelain=v2` per repo. The primary checkout holds a
+   thread when `.pot/profile` exists; the marker records which profile started
+   the thread and does not describe worktree state. A stack root that is not a
+   git repo is a primary checkout with no thread roots.
 5. **devenv is executed, never reimplemented.** Composing the stack is
    `devenv --from path:<profile> -o <repo> path:<worktree> … up` from
-   `.pot/threads/<thread>`.
+   `<thread root>/.pot`.
 6. **Canonical inputs, per-thread overrides.** The profile's `devenv.yaml`
    declares canonical inputs; the thread supplies `-o` overrides. The same
    profile therefore serves the working loop and CI verification.
@@ -53,7 +64,7 @@ the thread worktrees through git's porcelain commands (see
    same command typed by hand. git-twig runs as `pot __twig`, a child of the
    same binary, so its version is the one pot was built with.
 8. **A missing canonical clone is a precondition pot can fix.** `up`, `ci`,
-   and `clone` create `repos/<name>` with a plain `git clone <url> <path>`
+   and `clone` create `repos/<name>` in the primary checkout, from any root, with a plain `git clone <url> <path>`
    when the checkout is absent. Only `pull` moves a canonical ref, and only
    forward: it fetches `origin/<ref>` and fast-forwards, so a clone with local
    commits or local changes is refused, never reset. `git worktree add` (or
@@ -62,8 +73,9 @@ the thread worktrees through git's porcelain commands (see
    checked-out thread branch in place with the same porcelain command a user
    would type.
 9. **Seeding is best effort.** When a profile names `copy_ignored_from`,
-   `up` copies each repo's gitignored files from `threads/<seed>/<repo>` into
-   the new worktree before devenv starts. The source must be a registered
+   `up` copies each repo's gitignored files from the seed thread's
+   `repos/<repo>` (in the primary checkout, its canonical clone) into the new
+   worktree before devenv starts. The source must be a registered
    worktree of the same canonical clone. A missing seed worktree, a folder
    that is not a worktree of that clone, or a failed copy is a warning: the
    thread still starts, cold. pot never seeds from itself.
@@ -82,6 +94,7 @@ the thread worktrees through git's porcelain commands (see
 [stack]
 default_branch = "main"
 worktree_backend = "twig"  # optional; default "git"
+threads_dir = "../stack.threads"  # optional; where `pot new` puts thread roots
 
 [repos.api]
 url = "git@example.com:api.git"
@@ -99,7 +112,11 @@ copy_ignored_from = "cache"   # optional: seed new threads from thread "cache"
 copy_exclude = ["target/"]    # optional: gitignore patterns never copied
 ```
 
-- `clone` defaults to `repos/<name>`.
+- `clone` defaults to `repos/<name>`, always read in the primary checkout.
+- `threads_dir` defaults to `../<stack root name>.threads`, relative to the
+  primary checkout. It is the one path that may contain `..`, and it must
+  resolve outside the primary checkout (`pot new` exits 2 and `doctor` fails
+  otherwise).
 - `ref` defaults to `[stack].default_branch`.
 - A profile's `devenv_dir` defaults to `profiles/<profile>`.
 - `worktree_backend` is `git` (default) or `twig`. Twig creates the worktree
@@ -111,7 +128,7 @@ copy_exclude = ["target/"]    # optional: gitignore patterns never copied
 - `copy_exclude` is optional, takes gitignore patterns, applies in every repo
   of the profile, and is an error without `copy_ignored_from`.
 - Repo and profile names use letters, digits, `.`, `_`, and `-`, and do not
-  start with a dot. Thread names given to `pot up --thread`,
+  start with a dot. Thread names given to `pot new`, `pot up --thread`,
   `pot status <thread>`, and `pot clean <thread>` follow the same rule.
 - `clone` and `devenv_dir` are relative to the root and may not contain `..`.
 - A profile must list at least one repo and may not list one twice.
@@ -123,9 +140,11 @@ copy_exclude = ["target/"]    # optional: gitignore patterns never copied
 
 ```
 pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]
+pot new <thread> [--profile <p> [--branch <b>] [--base <ref>]] [--dry-run]
 pot down <profile> [--thread <t>]
-pot status [<thread>] [--json]
+pot status [<thread> | --all] [--json]
 pot clean <thread> [--dry-run] [--force]
+pot migrate [--keep <thread>] [--dry-run]
 pot clone <profile> [--dry-run]
 pot pull [<profile> [<repo>]] [--all] [--dry-run]
 pot doctor [--json]
@@ -133,25 +152,38 @@ pot ci <profile>
 pot ls
 ```
 
-- `up` materializes the thread (worktree per repo), creates its project
-  directory, optionally seeds it from `copy_ignored_from`, then execs devenv
-  there. `--dry-run` prints the plan (worktree paths, branch, a `# copy …`
+- `up` materializes the thread of the checkout it runs in (a worktree per
+  repo in a thread root; `git switch` of the canonical clones in the primary
+  checkout), writes `.pot/profile`, optionally seeds it from
+  `copy_ignored_from`, then execs devenv in `.pot`. A thread root whose
+  `repos/*` are already worktrees on one branch (made by T3 or by hand) is
+  adopted as it is; repos on different branches stop the run, naming each.
+  `--thread <t>` names another thread; one no checkout holds is created first,
+  as `pot new` does. `--dry-run` prints the plan (worktree paths, branch, a `# copy …`
   line per seeded repo, and the `-o` arguments) without touching anything
   except read-only git calls.
+- `new` adds a stack worktree at `<threads_dir>/<thread>` on `stack/<thread>`
+  from the primary checkout's `HEAD`, then, with `--profile`, the profile's
+  repo worktrees and seed copy, without starting devenv. It prints the new
+  root's path and refuses a name any checkout already has.
 - `down` runs `devenv --from path:<profile> down` in the thread's project
-  directory; worktrees stay. The default thread is the one containing the
-  current directory, else the profile name.
+  directory; worktrees stay. The default thread is the current checkout's.
 - `status` prints one row per repo: thread, repo, branch, dirty, ahead, path.
   Dirty means staged, modified, untracked, renamed, deleted, or conflicted
   files, or a submodule with changes; ignored files never count.
   `--json` emits the same data as an array. With no argument, it reports the
-  thread containing the current directory, or every thread when run from the
-  stack root.
-- `clean` removes a thread's worktrees and branches, then `threads/<thread>`
-  and `.pot/threads/<thread>`. It refuses dirty worktrees, commits not on the
-  repo's ref, a running stack, and directories that are not worktrees of
-  their repo; `--force` overrides the first two. A registered worktree whose
-  directory is gone is pruned, and its branch kept.
+  current checkout's thread, or every thread from a primary checkout that
+  holds none. `--all` reports every thread.
+- `clean` removes a thread. In a thread root it removes the repo worktrees and
+  branches, then the root itself (`git worktree remove`), then the root's stack
+  branch when that is merged into `default_branch` (kept with a note
+  otherwise). In the primary checkout it switches each clone back to its
+  `ref`, deletes the thread branch, and removes `.pot/profile`, `devenv.lock`
+  and `.devenv`. It refuses dirty worktrees, uncommitted changes to the root's
+  stack files, commits not on the repo's ref, a running stack, and directories
+  under `repos/` that are not worktrees of their repo; `--force` overrides the
+  dirty and unmerged checks. A registered worktree whose directory is gone is
+  pruned, and its branch kept.
 - `clone` creates missing canonical checkouts from the manifest URLs. `up`
   and `ci` do the same automatically before they need the checkouts.
 - `pull` moves canonical refs and replays threads. With no argument it opens a
@@ -171,25 +203,45 @@ pot ls
   clones a missing canonical checkout, refuses a clone whose HEAD is not the
   repo's `ref` (except a clone this run created, which is checked out), a
   dirty clone, and a local ref with commits not on `origin/<ref>`, then runs
-  `fetch` and `merge --ff-only`. Only after every pin moved does phase 2 run
+  `fetch` and `merge --ff-only`. A clone on a thread branch (the primary
+  checkout's thread) skips the dirty check and moves `<ref>` without a checkout
+  (`fetch . origin/<ref>:<ref>`, fast-forward only); a clone on a detached HEAD
+  stops the run. Phase 2 replays the primary checkout's thread like any
+  other. Only after every pin moved does phase 2 run
   `rebase <ref>` in each qualifying worktree, stopping at the first conflict
   with `--continue`/`--abort` hints. `--dry-run` prints the mutating commands
   and runs only the read-only checks. A manifest `ref` that is empty, starts
   with `-`, or contains whitespace is exit 2 before git runs.
 - `doctor` is read-only. It checks `pot.toml`, `git` 2.38 or newer, `devenv`
-  2.4 or newer, profile directories, and canonical clones, then names the
-  fixing command for each failure. A leftover `.pot/worktrunk.toml` is a
-  warning. `--json`
+  2.4 or newer, profile directories, canonical clones, the stack repo (a
+  warning when the root is not a git repo), and `threads_dir`, then names the
+  fixing command for each failure. A leftover `.pot/worktrunk.toml` and
+  threads still in the old `threads/<thread>` layout are warnings. `--json`
   emits the same report. When `pot` runs from a cram artifact (`CRAM_SELF`
   set) and a bundled tool is missing, the hint names the artifact to reinstall
   instead of a `nix profile add`.
 - `ci` runs `devenv test` in the profile directory with **no** overrides:
   verification mode against canonical refs.
-- `ls` lists profiles and threads.
+- `ls` lists profiles and threads, with each thread's root.
+- `migrate` moves threads from the old `threads/<thread>` and
+  `.pot/threads/<thread>` layout. A checkout holding one legacy thread and no
+  repo worktrees keeps it in place; with several, `--keep` names the one that
+  stays (exit 2 without it) and the rest get new roots in `threads_dir`. The
+  primary checkout's kept thread becomes its own: its branches are checked out
+  in the canonical clones. A canonical clone found outside the primary checkout
+  moves into it. Worktrees move with `git worktree move`, so branches, commits,
+  and uncommitted changes stay; `profile`, `devenv.lock` and `.devenv/state`
+  move to the root's `.pot`, and the rest of `.devenv` is rebuilt. The
+  read-only preflight refuses a running thread, a worktree mid-rebase or with
+  submodules, a target that exists, and a move across filesystems.
 
-Thread defaults: `up` uses `<profile>`; `down` and `status` use the thread
-containing the current directory. `down` then falls back to `<profile>`, and
-`status` falls back to every thread. Branch default: `stack/<thread>`.
+Every command but `migrate`, `doctor`, `clone` and `ci` refuses a stack with
+legacy threads, naming `pot migrate`.
+
+Thread defaults: every command uses the thread of the checkout pot runs in.
+Branch default: the branch the thread's repos already share, else the root's
+own branch when it is not `default_branch` and the root is not the primary
+checkout, else `stack/<thread>`.
 
 ## Subprocess contracts
 
@@ -214,10 +266,41 @@ git -C <worktree> status --porcelain
 git -C <worktree> rebase <ref>
 ```
 
+For a clone on a thread branch, phase 1 replaces the dirty check and
+`merge` with:
+
+```
+git -C <clone> fetch origin <ref>
+git -C <clone> fetch . origin/<ref>:<ref>     # fast-forward only
+```
+
 `rev-parse --git-path` always prints a path; only the directory's existence
-means a rebase is in progress. `pull` never uses `reset --hard`, `--autostash`,
-or `git fetch origin <ref>:<ref>` (git refuses to update a checked-out
-branch).
+means a rebase is in progress. `pull` never uses `reset --hard` or
+`--autostash`, and updates a ref with `fetch .` only when no worktree has it
+checked out (git refuses otherwise).
+
+Every `git -C <dir>` call sets `GIT_CEILING_DIRECTORIES` to the parent of
+`<dir>`, so a broken clone or worktree is an error rather than silently
+resolving to the enclosing stack repo.
+
+Git, the stack repo and the primary checkout's thread:
+
+```
+git -C <primary> worktree add [-b] stack/<thread> <threads_dir>/<thread> HEAD   # new
+git -C <clone> switch [-c] <branch> [<base>]                                    # up, primary
+git -C <clone> switch <ref>                                                     # clean, primary
+git -C <root> status --porcelain=v2 … -- . ':(exclude)<clone>'… ':(exclude).pot'   # clean
+git -C <primary> worktree remove --force <root>                                 # clean
+git -C <primary> branch -D -- stack/<thread>                                    # clean, merged
+```
+
+Git, `migrate`:
+
+```
+git -C <clone> worktree move <old> <root>/repos/<repo>
+mv <stray clone> <primary>/repos/<repo>
+git -C <clone> worktree repair <worktree>…
+```
 
 Git, worktrees, from `clone`. Before creating, pot reads the registry and
 checks whether the branch exists:
@@ -287,7 +370,7 @@ instead of following them, keeps modification times, and refuses to write
 through a destination folder that is a symlink. Copy failures are warnings,
 not failures.
 
-devenv, from `.pot/threads/<thread>`, with one `-o <repo> path:<worktree>` per
+devenv, from `<thread root>/.pot`, with one `-o <repo> path:<worktree>` per
 profile repo, in profile order:
 
 ```
@@ -369,9 +452,10 @@ machine-readable output clean.
    throwaway repos in a temp root, with a private `GIT_CONFIG_GLOBAL`, and a
    fake `devenv` on `POT_DEVENV` that records argv. `pull` tests still use a
    fake git with fixtures.
-4. **Real end to end** — `tests/e2e.sh`: two throwaway repos, real `git` and
-   real `devenv`, run `pot up` in the background, curl both processes, run
-   `pot status`, `pot down`, and `pot clean`. Not part of `cargo test`.
+4. **Real end to end** — `tests/e2e.sh`: two throwaway repos and a stack
+   repo, real `git` and real `devenv`. It runs two thread roots at once, curls
+   every process of both, and runs `pot status`, `pull`, `down`, and `clean`.
+   Not part of `cargo test`.
 
 ## Non-goals
 

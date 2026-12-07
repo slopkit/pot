@@ -2,6 +2,45 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Each thread lives in its own checkout of the stack, a thread root: a git
+  worktree of the stack repo holding `pot.toml`, `profiles/`, the thread's
+  repo worktrees under `repos/`, and its devenv project under `.pot/`. No
+  directory holds two threads, so an agent started in one sees only that
+  thread. The stack root must be a git repo for more than one thread. See
+  [ADR 0002](docs/adr/0002-one-thread-per-thread-root.md).
+- pot finds threads from the stack repo's worktree registry, so a checkout
+  made by T3 or by plain `git worktree add` is a thread. A thread's name is
+  its checkout's directory name, and `pot up` in it adopts repo worktrees
+  that are already there.
+- The primary checkout keeps the canonical clones and may hold one thread:
+  `pot up` there switches the clones to the thread branch, `pot pull` moves
+  their `ref` with `git fetch . origin/<ref>:<ref>`, and `pot clean` switches
+  them back.
+- Every command except `migrate`, `doctor`, `clone`, and `ci` refuses a stack
+  with threads in the old `threads/<thread>` layout and names `pot migrate`.
+- `pot clean` on a thread root also removes the checkout, and its stack
+  branch when that is merged into `default_branch`.
+- Every `git -C` call sets `GIT_CEILING_DIRECTORIES`, so a broken clone is an
+  error instead of resolving to the enclosing stack repo.
+
+### Added
+
+- `[stack].threads_dir`, default `../<stack root name>.threads`: where new
+  thread roots go. It must lie outside the primary checkout.
+- `pot new <thread> [--profile <p>]` creates a thread root on
+  `stack/<thread>`, with the profile's repo worktrees when given.
+  `pot up --thread <t>` does the same for a thread no checkout holds yet.
+- `pot migrate [--keep <thread>] [--dry-run]` moves old-layout threads into
+  thread roots with `git worktree move`, keeping branch names, commits,
+  uncommitted changes, and `.devenv/state`, and moves a canonical clone found
+  outside the primary checkout into it.
+- `pot status --all`.
+- `pot doctor` reports the stack repo, `threads_dir`, and old-layout threads.
+
 ## [0.5.0] - 2026-11-29
 
 ### Changed

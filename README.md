@@ -6,7 +6,7 @@
 
 **One thread, one branch, one devenv per task, across every repo in your stack.**
 
-pot runs a stack of repositories as one devenv environment, with a separate branch and worktree per task. A task is a thread: one branch in every repo, one worktree per repo under `threads/<thread>/`, and its own devenv project under `.pot/threads/<thread>/`. Threads do not share a process manager, ports, or `.devenv` state, so two tasks can run at the same time.
+pot runs a stack of repositories as one devenv environment, with a separate branch and worktree per task. A task is a thread: one branch in every repo, in its own checkout of the stack. That checkout, the thread root, is a git worktree of the stack repo holding `pot.toml`, `profiles/`, one worktree per repo under `repos/`, and the thread's devenv project under `.pot/`. Threads do not share a directory, a process manager, ports, or `.devenv` state, so two tasks can run at the same time, and an agent started in one thread root sees only that thread.
 
 pot owns the stack manifest, the thread layout, and the thread worktrees. It calls `devenv` for environments and processes, and `git` for worktrees and branches. With `worktree_backend = "twig"`, git-twig, which is linked into pot, creates the worktrees; git still checks, lists, and removes them.
 
@@ -24,21 +24,29 @@ The installer puts the newest stable release on `PATH`. The release is Linux x86
 
 pot works best on a copy-on-write filesystem such as btrfs or XFS. With `copy_ignored_from` set, a new thread's `node_modules` and build caches are copied as reflinks there, so it starts warm and costs almost no extra disk. On ext4 the same copy is a full copy.
 
-To use pot on your own repos, write a manifest, then run two threads side by side:
+To use pot on your own repos, commit a manifest to a stack repo, then run two threads side by side:
 
 ```console
 $ pot up app --thread fix-login
 $ pot up app --thread new-billing   # in another terminal
 ```
 
+Each `--thread` gets its own checkout next to the stack, at `../<stack>.threads/<thread>`.
+
 ## Write a manifest
 
-Create `pot.toml` at the stack root:
+Create `pot.toml` at the root of a git repo, the stack repo, and ignore the folders pot fills:
+
+```gitignore
+/repos/
+/.pot/
+```
 
 ```toml
 [stack]
 default_branch = "main"
 worktree_backend = "git"   # or "twig"; optional
+threads_dir = "../stack.threads"   # optional
 
 [repos.api]
 url = "git@example.com:api.git"
@@ -61,13 +69,14 @@ Defaults:
   copy-on-write from a nearby checkout. git still lists, reports, and removes
   them, so `status` and `clean` do not change. `"worktrunk"` is still accepted
   as an alias for `git`, with a warning, until 1.0.
-- `clone` is `repos/<name>`, relative to the stack root.
+- `clone` is `repos/<name>`, relative to the stack root. Canonical clones always live in the primary checkout, the stack repo's main worktree.
+- `threads_dir` is `../<stack root name>.threads`, relative to the primary checkout, and must lie outside it. `pot new` and `pot up --thread` create thread roots there.
 - `ref` is `[stack].default_branch`.
 - `devenv_dir` is `profiles/<profile>`.
 
 pot keeps a canonical clone of each repo at its `clone` path and creates thread worktrees from it. `pot up`, `pot ci`, and `pot clone` create a missing clone with `git clone <url> <path>`. `pot pull` is the only command that moves a canonical ref: it fetches the repo's `ref` and fast-forwards the clone to `origin/<ref>`.
 
-`copy_ignored_from` names a thread whose gitignored files seed new threads of the profile. `pot up` copies them from `threads/<seed>/<repo>` before devenv starts, so `node_modules`, build caches, and `.env` files arrive warm. The copy reflinks where the filesystem supports it (btrfs, XFS, APFS), so a multi-gigabyte copy can cost no extra disk. Files that already exist in the thread are kept, symlinks stay symlinks, and modification times are kept, so build tools see the copies as up to date. Start the seed thread once and keep it; a missing seed worktree is a warning, not an error.
+`copy_ignored_from` names a thread whose gitignored files seed new threads of the profile. `pot up` copies them from the seed thread's `repos/<repo>` before devenv starts, so `node_modules`, build caches, and `.env` files arrive warm. The copy reflinks where the filesystem supports it (btrfs, XFS, APFS), so a multi-gigabyte copy can cost no extra disk. Files that already exist in the thread are kept, symlinks stay symlinks, and modification times are kept, so build tools see the copies as up to date. Start the seed thread once and keep it; a missing seed worktree is a warning, not an error.
 
 A `.worktreeinclude` file at the root of the seed worktree narrows the copy: it uses gitignore syntax, and only ignored files it matches are copied. `copy_exclude` lists gitignore patterns that are never copied, in every repo of the profile. Folders of other version control systems (`.jj`, `.hg`, `.svn`, and others) and worktrees nested inside the seed are never copied.
 
@@ -77,19 +86,25 @@ pot finds `pot.toml` by walking up from the current directory. Set `POT_ROOT` to
 
 ```console
 $ pot doctor
+$ pot new login --profile chat
+$ cd ../stack.threads/login
 $ pot up chat
 ```
 
-`pot up` clones each missing canonical repo, creates or resumes `stack/chat` in every repo, prints one line per worktree, then hands the terminal to devenv:
+`pot new` adds a checkout of the stack at `<threads_dir>/login` on branch `stack/login`, then a worktree of every repo the profile lists. `pot up` clones each missing canonical repo, creates or resumes the thread's worktrees, prints one line per worktree, then hands the terminal to devenv:
 
 ```text
-api -> /srv/stack/threads/chat/api
-web -> /srv/stack/threads/chat/web
+api -> /srv/stack.threads/login/repos/api
+web -> /srv/stack.threads/login/repos/web
 ```
 
 Run `pot up chat --dry-run` to print the commands it would run without creating worktrees or starting devenv.
 
-From inside a thread, `pot status` and `pot down` use that thread by default. From the stack root, `pot status` reports every thread.
+pot finds thread roots from the stack repo's worktree list, so a checkout made by T3 or by plain `git worktree add` is a thread too: run `pot up` inside it, and repo worktrees it already has are used as they are.
+
+The primary checkout can hold one thread of its own: `pot up chat` there switches the canonical clones to the thread branch instead of adding worktrees, and `pot clean` switches them back.
+
+Every command uses the thread of the checkout it runs in. From a primary checkout with no thread, `pot status` reports every thread.
 
 To pick up upstream work, stop the stack, pull, and start it again:
 
@@ -108,16 +123,29 @@ What each refusal means and how to clear it is in [docs/recipes/upgrade-pins.md]
 | Command | Action |
 | --- | --- |
 | `pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]` | Clone missing repos, create or reuse the thread's worktrees, seed them from `copy_ignored_from` when set, and start devenv. |
+| `pot new <thread> [--profile <p>] [--branch <b>] [--base <ref>] [--dry-run]` | Add the thread's checkout of the stack at `<threads_dir>/<thread>`; with `--profile`, also its repo worktrees. Prints the path. |
 | `pot down <profile> [--thread <t>]` | Stop the thread's devenv process manager and keep its worktrees. |
-| `pot status [<thread>] [--json]` | Print one row per repo: thread, repo, branch, state, ahead (commits whose work is not on the repo's ref yet; 0 once merged), path. `--json` emits an array with the same rows. |
-| `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its project directory. Refuses dirty worktrees, commits not on the repo's ref, and a running stack; `--force` overrides the first two. A branch whose work is already on the ref, including through a squash merge, counts as merged. |
+| `pot status [<thread> \| --all] [--json]` | Print one row per repo: thread, repo, branch, state, ahead (commits whose work is not on the repo's ref yet; 0 once merged), path. `--json` emits an array with the same rows. |
+| `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its checkout and its stack branch (kept when not merged). The primary checkout's thread switches the clones back to their refs. Refuses dirty worktrees, commits not on the repo's ref, and a running stack; `--force` overrides the first two. A branch whose work is already on the ref, including through a squash merge, counts as merged. |
 | `pot clone <profile> [--dry-run]` | Create the profile's missing canonical clones. |
-| `pot pull [<profile> [<repo>]] [--all] [--dry-run]` | Fast-forward the selected canonical clones to `origin/<ref>`, then rebase every thread worktree that lists those repos. No argument opens the picker; `<profile>` uses profile order and `--all` uses repo-name order. Refuses dirty or mid-rebase worktrees, a dirty canonical clone, a clone on another branch, and a local ref with commits not on its origin. |
+| `pot pull [<profile> [<repo>]] [--all] [--dry-run]` | Fast-forward the selected canonical clones to `origin/<ref>`, then rebase every thread worktree that lists those repos. No argument opens the picker; `<profile>` uses profile order and `--all` uses repo-name order. A clone on a thread branch moves its ref without a checkout. Refuses dirty or mid-rebase worktrees, a dirty canonical clone on its ref, a detached clone, and a local ref with commits not on its origin. |
 | `pot doctor [--json]` | Check the host and stack layout. `--json` emits the report. |
 | `pot ci <profile>` | Run `devenv test` in the profile directory against canonical refs, with no thread overrides. |
-| `pot ls` | List profiles and threads. |
+| `pot ls` | List profiles and threads, with each thread's checkout. |
+| `pot migrate [--keep <thread>] [--dry-run]` | Move threads from the old `threads/<thread>` layout into their own checkouts, keeping branches, commits, uncommitted changes, and `.devenv/state`. |
 
-`pot up` defaults to the thread named after the profile. `pot status` and `pot down` use the thread containing the current directory first; `pot down` then falls back to the profile name, and `pot status` falls back to every thread. The default branch is `stack/<thread>`. Worktrees live at `threads/<thread>/<repo>`.
+Commands use the thread of the checkout they run in. A thread's name is its checkout's directory name. Its branch is the one its repos already share, else the checkout's own branch (when it is not the default branch), else `stack/<thread>`. Worktrees live at `<thread root>/repos/<repo>`.
+
+### Upgrading from `threads/`
+
+pot 0.5 and earlier kept every thread under `threads/<thread>/` in one stack root. pot now refuses that layout and names the fix:
+
+```console
+$ pot migrate --dry-run
+$ pot migrate
+```
+
+A checkout with one old thread keeps it in place; the others move to `threads_dir`. In a checkout holding several, `--keep <thread>` names the one that stays. A profile that derived paths from `.pot/threads/<thread>` must now use `<thread root>/repos/<name>`.
 
 `--quiet` (or `POT_QUIET=1`) silences progress on stderr; results, warnings, and errors still print.
 
@@ -128,7 +156,7 @@ $ pot up chat --thread alice
 $ pot up chat --thread bob
 ```
 
-Both threads use the same profile but have separate project directories, so each has its own ports and process manager. Stop one with `pot down chat --thread alice`, then remove it with `pot clean alice`.
+Both threads use the same profile but have separate checkouts, so each has its own ports and process manager. Stop one with `pot down chat --thread alice`, then remove it with `pot clean alice`.
 
 ## Requirements
 
