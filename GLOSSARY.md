@@ -19,8 +19,12 @@ The branch of a repo that new threads start from and that their work is measured
 _Avoid_: Default branch, main, base (when meaning the manifest value)
 
 **Canonical clone**:
-The single local clone of a repo that every thread's worktree of that repo is created from; only `pull` moves its ref.
+The single local clone of a repo, kept in the primary checkout, that every thread's worktree of that repo is created from; only `pull` moves its ref.
 _Avoid_: Main checkout, source repo
+
+**Primary checkout**:
+The stack root that holds the canonical clones; it may also hold one thread, worked on in the canonical clones themselves.
+_Avoid_: Main worktree, canonical thread
 
 **Profile**:
 A named subset of the stack's repos together with the environment definition that runs them.
@@ -29,11 +33,15 @@ _Avoid_: Environment, config
 ### Threads
 
 **Thread**:
-One task: one branch in every repo of a profile, one worktree per repo, and its own running environment.
+One task: one branch in every repo of a profile, one worktree per repo, and its own running environment, all inside one thread root.
 _Avoid_: Workspace, session, task branch
 
+**Thread root**:
+A checkout of the stack that holds exactly one thread: a worktree of the stack repo, or the primary checkout. Its name is the thread's name.
+_Avoid_: Thread directory, thread worktree
+
 **Thread branch**:
-The branch a thread has checked out in every one of its repos; it identifies the thread inside each repo.
+The branch a thread has checked out in every one of its repos; it identifies the thread inside each repo. The thread root's own branch may differ.
 
 **Seed thread**:
 A long-lived thread whose ignored files (dependencies, caches, local settings) are copied into new threads of a profile so they start warm.
