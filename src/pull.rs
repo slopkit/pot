@@ -8,11 +8,13 @@
 //! works without devenv.
 //!
 //! It refuses rather than overwrite local work. A dirty or mid-rebase
-//! worktree, a dirty canonical clone, a clone on the wrong branch, and a local
-//! ref with commits not on `origin/<ref>` all stop the run; nothing is
-//! autostashed, reset, or committed.
+//! worktree, a dirty canonical clone on its ref, a clone on a detached HEAD,
+//! and a local ref with commits not on `origin/<ref>` all stop the run;
+//! nothing is autostashed, reset, or committed. A canonical clone that the
+//! primary checkout's thread has switched to its thread branch keeps working:
+//! its ref moves with `fetch . origin/<ref>:<ref>`, and the thread replays
+//! like any other.
 
-use std::fs;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
@@ -20,8 +22,10 @@ use anyhow::{bail, Result};
 
 use crate::argv;
 use crate::clone;
-use crate::config::{is_plain_name, ConfigError, Manifest};
+use crate::config::{ConfigError, Manifest};
 use crate::exec::{self, Cmd, Output, Runner};
+use crate::git;
+use crate::layout::Layout;
 use crate::progress::Progress;
 use crate::thread;
 
@@ -30,8 +34,10 @@ use crate::thread;
 /// `profile`, `repo`, and `all` are the CLI form; with none of them the picker
 /// runs on the terminal. The whole read-only preflight runs before the first
 /// ref moves, in both a real and a dry run.
+#[allow(clippy::too_many_arguments)]
 pub fn pull(
     m: &Manifest,
+    layout: &Layout,
     profile: Option<&str>,
     repo: Option<&str>,
     all: bool,
@@ -57,8 +63,8 @@ pub fn pull(
     let selected = resolve(m, names)?;
     exec::require_git()?;
 
-    let mut threads = thread_replays(m, &selected, progress)?;
-    preflight(m, &mut threads, progress, runner)?;
+    let mut threads = thread_replays(m, layout, &selected, progress)?;
+    preflight(&mut threads, progress, runner)?;
 
     let replay_steps: usize = threads
         .iter()
@@ -108,9 +114,12 @@ struct RepoReplay {
 }
 
 /// A thread that uses at least one selected repo.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct ThreadReplay {
     thread: String,
+    /// The manifest the thread's checkout carries, for the running check.
+    manifest: Manifest,
+    project_dir: PathBuf,
     repos: Vec<RepoReplay>,
 }
 
@@ -176,33 +185,41 @@ fn check_ref(repo: &str, base_ref: &str) -> Result<()> {
     Ok(())
 }
 
-/// Discover the threads that use a selected repo, from the directories under
-/// `threads/` and the profile marker under `.pot/threads/<thread>/profile`.
+/// Discover the threads that use a selected repo: every checkout holding a
+/// thread, with the profile marker in its `.pot/profile`.
 ///
-/// A thread with no marker, or a marker naming a profile the manifest no
-/// longer declares, is a warning and a skip. A thread that lists none of the
-/// selected repos is skipped before any check.
+/// A thread with no marker, a marker naming a profile its manifest no longer
+/// declares, or a `pot.toml` that does not load is a warning and a skip. A
+/// thread that lists none of the selected repos is skipped before any check.
 fn thread_replays(
     m: &Manifest,
+    layout: &Layout,
     selected: &[Selected],
     progress: &Progress,
 ) -> Result<Vec<ThreadReplay>> {
     let mut threads = Vec::new();
-    for thread in thread::names(m, None)? {
-        if !is_plain_name(&thread) {
+    for root in layout.threads() {
+        let thread = root.name.clone();
+        let Some(profile) = root.profile() else {
+            progress.warn(format!(
+                "thread {thread}: no profile marker; skipped (pot cannot tell which profile owns it)"
+            ));
             continue;
-        }
-        let marker = m.root.join(".pot/threads").join(&thread).join("profile");
-        let profile = match fs::read_to_string(&marker) {
-            Ok(text) => text.trim().to_string(),
-            Err(_) => {
-                progress.warn(format!(
-                    "thread {thread}: no profile marker; skipped (pot cannot tell which profile owns it)"
-                ));
-                continue;
+        };
+        let thread_m = if root.path == m.root {
+            m.clone()
+        } else {
+            match thread::manifest(layout, root) {
+                Ok(thread_m) => thread_m,
+                Err(err) => {
+                    progress.warn(format!(
+                        "thread {thread}: cannot read its pot.toml ({err:#}); skipped"
+                    ));
+                    continue;
+                }
             }
         };
-        let Some(entry) = m.profiles.get(&profile) else {
+        let Some(entry) = thread_m.profiles.get(&profile) else {
             progress.warn(format!(
                 "thread {thread}: profile '{profile}' is not in the manifest; skipped"
             ));
@@ -211,16 +228,24 @@ fn thread_replays(
         let repos: Vec<RepoReplay> = selected
             .iter()
             .filter(|repo| entry.repos.iter().any(|listed| listed == &repo.name))
-            .map(|repo| RepoReplay {
-                repo: repo.clone(),
-                worktree: m.root.join("threads").join(&thread).join(&repo.name),
-                missing: false,
+            .filter_map(|repo| {
+                let rel = &thread_m.repos.get(&repo.name)?.clone_rel;
+                Some(RepoReplay {
+                    repo: repo.clone(),
+                    worktree: root.path.join(rel),
+                    missing: false,
+                })
             })
             .collect();
         if repos.is_empty() {
             continue;
         }
-        threads.push(ThreadReplay { thread, repos });
+        threads.push(ThreadReplay {
+            thread,
+            project_dir: root.project_dir(),
+            manifest: thread_m,
+            repos,
+        });
     }
     Ok(threads)
 }
@@ -231,14 +256,16 @@ fn thread_replays(
 /// worktree in a selected repo all stop the run before a ref moves. A missing
 /// worktree is one warning and a per-repo skip, so the thread's other repos
 /// still replay. State in an unselected repo is not checked.
-fn preflight(
-    m: &Manifest,
-    threads: &mut [ThreadReplay],
-    progress: &Progress,
-    runner: &dyn Runner,
-) -> Result<()> {
+fn preflight(threads: &mut [ThreadReplay], progress: &Progress, runner: &dyn Runner) -> Result<()> {
     for thread in threads.iter_mut() {
-        thread::ensure_not_running(m, &thread.thread, "pulling", progress, runner)?;
+        thread::ensure_not_running(
+            &thread.manifest,
+            &thread.thread,
+            &thread.project_dir,
+            "pulling",
+            progress,
+            runner,
+        )?;
 
         for repo in thread.repos.iter_mut() {
             if !clone::is_git_checkout(&repo.worktree) {
@@ -369,28 +396,37 @@ fn move_pins(
                     already(&moved),
                 );
             }
+        }
+        // A clone on another branch holds the primary checkout's thread: its
+        // ref is not checked out, so it moves without touching the work tree,
+        // and the thread's own changes are the preflight's business.
+        let on_ref = if created {
+            true
         } else {
             let head = head_branch(&repo.clone, progress, runner)?;
-            if head != repo.base_ref {
-                let what = if head == "HEAD" {
-                    "a detached HEAD"
-                } else {
-                    head.as_str()
-                };
+            if head == "HEAD" {
                 bail!(
-                    "repo {}: canonical clone {} is on {}, not {}; nothing pulled for it\nhint: switch the canonical clone to {} first, or set the repo's `ref` to {} in pot.toml\n{}",
+                    "repo {}: canonical clone {} is on a detached HEAD, not {}; nothing pulled for it\nhint: switch the canonical clone to {} or to a thread branch first\n{}",
                     repo.name,
                     repo.clone.display(),
-                    what,
                     repo.base_ref,
                     repo.base_ref,
-                    head,
                     already(&moved),
                 );
             }
-        }
+            head == repo.base_ref
+        };
+        let merge = if on_ref {
+            merge
+        } else {
+            Cmd::new(git::fast_forward_ref_argv(
+                &git,
+                &repo.clone,
+                &repo.base_ref,
+            ))
+        };
 
-        if !is_clean(&repo.clone, progress, runner)? {
+        if on_ref && !is_clean(&repo.clone, progress, runner)? {
             bail!(
                 "repo {}: canonical clone {} has local changes; nothing pulled\nhint: commit, stash, or discard the changes in the canonical clone first\n{}",
                 repo.name,
@@ -469,7 +505,7 @@ fn move_pins(
         let output = progress.run(
             runner,
             &merge,
-            format!("repo {}: git merge --ff-only", repo.name),
+            format!("repo {}: fast-forward {}", repo.name, repo.base_ref),
         )?;
         if !output.success() {
             bail!(

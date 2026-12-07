@@ -7,29 +7,43 @@ use anyhow::Result;
 
 use crate::config::Manifest;
 use crate::exec::Runner;
+use crate::layout::Layout;
 use crate::progress::Progress;
 use crate::thread::{self, Row};
 
-/// Print one table per thread, or one JSON array of every row.
+/// Print one table of every selected thread's rows, or one JSON array.
+///
+/// With no argument: the thread of the checkout pot runs in, or every thread
+/// from a primary checkout that holds none. `all` reports every thread.
 pub fn status(
     m: &Manifest,
+    layout: &Layout,
     thread: Option<&str>,
+    all: bool,
     json: bool,
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
-    let names = match thread {
-        Some(name) => thread::names(m, Some(name))?,
-        None => match thread::current(m) {
-            Some(name) => thread::names(m, Some(&name))?,
-            None => thread::names(m, None)?,
-        },
-    };
+    let roots = thread::select(layout, thread, all)?;
 
     let mut rows = Vec::new();
-    for name in names {
-        progress.info(format!("thread {name}: reading worktree state"));
-        rows.extend(thread::rows(m, &name, progress, runner)?);
+    for root in roots {
+        progress.info(format!("thread {}: reading worktree state", root.name));
+        let thread_m = if root.path == m.root {
+            m.clone()
+        } else {
+            match thread::manifest(layout, root) {
+                Ok(thread_m) => thread_m,
+                Err(err) => {
+                    progress.warn(format!(
+                        "thread {}: cannot read its pot.toml ({err:#}); skipped",
+                        root.name
+                    ));
+                    continue;
+                }
+            }
+        };
+        rows.extend(thread::rows(&thread_m, root, progress, runner)?);
     }
 
     let mut out = io::stdout().lock();

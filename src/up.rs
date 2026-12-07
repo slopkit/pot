@@ -2,29 +2,34 @@
 
 use std::fs;
 use std::io::Write;
+use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::argv;
 use crate::clone;
-use crate::config::{ConfigError, Manifest, WorktreeBackend};
+use crate::config::{is_plain_name, ConfigError, Manifest, WorktreeBackend};
 use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::git;
+use crate::layout::{Layout, Root};
+use crate::new;
 use crate::plan::{self, ThreadPlan, Worktree};
 use crate::progress::Progress;
 use crate::seed;
+use crate::thread;
 
-/// Materialize every worktree of the thread, then exec `devenv … up`.
+/// Materialize the thread, then exec `devenv … up` in its project directory.
 ///
-/// For each repo, pot reads the canonical clone's worktree list: a worktree
-/// already at the planned path is resumed without a call, a branch checked out
-/// elsewhere stops the run, and otherwise the worktree is created, with a new
-/// branch from the base or on the existing branch. A dry run runs only those
-/// read-only git calls and prints the commands that would create worktrees.
-/// Missing canonical clones are reported (and created on a real run) first.
+/// The thread is `--thread <name>` (created under `threads_dir` when no
+/// checkout has that name), else the checkout pot runs in. A thread root's
+/// repos are linked worktrees of the canonical clones; the primary checkout's
+/// are the canonical clones, switched to the thread branch. A dry run runs
+/// only read-only git calls and prints the commands that would change
+/// anything.
 #[allow(clippy::too_many_arguments)]
 pub fn up(
     m: &Manifest,
+    layout: &Layout,
     profile: &str,
     thread: Option<&str>,
     branch: Option<&str>,
@@ -34,199 +39,15 @@ pub fn up(
     runner: &dyn Runner,
     exe: &dyn Exec,
 ) -> Result<()> {
-    let plan = plan::thread_plan(m, profile, thread, branch, base)?;
-    let git_bin = exec::git_bin();
-    let twig = if m.stack.worktree_backend == WorktreeBackend::Twig {
-        exec::twig_cmd()?
-    } else {
-        Vec::new()
-    };
-    let backend = m.stack.worktree_backend;
-    let devenv = exec::devenv_bin();
-    let mut materialized: Vec<&Worktree> = Vec::new();
-
     exec::require_git()?;
     if !dry_run {
         exec::require_devenv()?;
-        require_profile(&plan)?;
-        prepare_project(&plan, profile)?;
     }
+    let (root, m) = target(m, layout, thread, dry_run, progress, runner)?;
+    let plan = plan_for(&m, &root, profile, branch, base, runner)?;
+    let total = materialize(&m, layout, &plan, profile, dry_run, true, progress, runner)?;
 
-    // One phase for the thread itself, one per repo, optionally one to seed
-    // from another thread, one to hand off to devenv.
-    let total = plan.worktrees.len() + 2 + usize::from(plan.seed.is_some());
-    progress.phase(
-        1,
-        total,
-        format!(
-            "thread \"{}\" on branch {} ({} repo(s))",
-            plan.thread,
-            plan.branch,
-            plan.worktrees.len()
-        ),
-    );
-
-    for (index, worktree) in plan.worktrees.iter().enumerate() {
-        progress.phase(index + 2, total, format!("repo {}", worktree.repo));
-
-        if !clone::is_git_checkout(&worktree.clone) {
-            clone::ensure_repo(m, &worktree.repo, progress, runner, dry_run)?;
-            if dry_run {
-                // The branch cannot exist in a clone that does not exist yet,
-                // so print the create form without asking git.
-                let create = create_cmd(
-                    backend,
-                    &git_bin,
-                    &twig,
-                    worktree,
-                    &plan.branch,
-                    &worktree.base,
-                    true,
-                );
-                println!("{}", exec::shell_join(&create.argv));
-                continue;
-            }
-        }
-
-        let list = Cmd::new(git::worktree_list_argv(&git_bin, &worktree.clone));
-        let output = match progress.run(
-            runner,
-            &list,
-            format!("repo {}: reading its worktrees", worktree.repo),
-        ) {
-            Ok(output) => output,
-            Err(err) => return Err(spawn_failure(&list, &err, &materialized)),
-        };
-        if !output.success() {
-            return Err(failure(&list, &output, &materialized));
-        }
-        let entries = git::parse_worktree_list(&output.stdout);
-
-        if let Some(existing) = git::worktree_at(&entries, &worktree.path) {
-            if existing.branch.as_deref() != Some(plan.branch.as_str()) {
-                return Err(detail_failure(
-                    &list,
-                    &materialized,
-                    format!(
-                        "{} is already a worktree on {}, not {}\n\
-                         hint: pass the thread's branch with --branch, or remove the worktree",
-                        worktree.path.display(),
-                        existing.branch.as_deref().unwrap_or("a detached HEAD"),
-                        plan.branch
-                    ),
-                ));
-            }
-            if !dry_run {
-                progress.info(format!("repo {}: resuming {}", worktree.repo, plan.branch));
-                materialized.push(worktree);
-                println!("{} -> {}", worktree.repo, worktree.path.display());
-            }
-            continue;
-        }
-        if let Some(other) = entries
-            .iter()
-            .find(|entry| entry.branch.as_deref() == Some(plan.branch.as_str()))
-        {
-            return Err(detail_failure(
-                &list,
-                &materialized,
-                format!(
-                    "branch {} is already checked out at {}\n\
-                     hint: remove that worktree, or use a different thread or --branch",
-                    plan.branch,
-                    other.path.display()
-                ),
-            ));
-        }
-
-        let exists = Cmd::new(git::branch_exists_argv(
-            &git_bin,
-            &worktree.clone,
-            &plan.branch,
-        ));
-        let create = match git::branch_exists(runner, &git_bin, &worktree.clone, &plan.branch) {
-            Ok(exists) => !exists,
-            Err(err) => return Err(spawn_failure(&exists, &err, &materialized)),
-        };
-        let base = if create {
-            match git::resolve_base(runner, &git_bin, &worktree.clone, &worktree.base) {
-                Ok(base) => base,
-                Err(err) => return Err(spawn_failure(&exists, &err, &materialized)),
-            }
-        } else {
-            worktree.base.clone()
-        };
-        let cmd = create_cmd(
-            backend,
-            &git_bin,
-            &twig,
-            worktree,
-            &plan.branch,
-            &base,
-            create,
-        );
-
-        if dry_run {
-            println!("{}", exec::shell_join(&cmd.argv));
-            continue;
-        }
-
-        progress.info(if create {
-            format!(
-                "repo {}: creating {} from {}",
-                worktree.repo, plan.branch, worktree.base
-            )
-        } else {
-            format!("repo {}: checking out {}", worktree.repo, plan.branch)
-        });
-        if let Some(parent) = worktree.path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("cannot create {}", parent.display()))?;
-        }
-        let output = match progress.run(
-            runner,
-            &cmd,
-            format!(
-                "repo {}: creating worktree at {}",
-                worktree.repo,
-                worktree.path.display()
-            ),
-        ) {
-            Ok(output) => output,
-            Err(err) => return Err(spawn_failure(&cmd, &err, &materialized)),
-        };
-        if !output.success() {
-            return Err(failure(&cmd, &output, &materialized));
-        }
-        if !worktree.path.is_dir() {
-            return Err(detail_failure(
-                &cmd,
-                &materialized,
-                format!(
-                    "the command reported success but {} does not exist\n\
-                     hint: run the command by hand to see its output",
-                    worktree.path.display()
-                ),
-            ));
-        }
-
-        materialized.push(worktree);
-        println!("{} -> {}", worktree.repo, worktree.path.display());
-    }
-
-    if let Some(seed) = plan.seed.as_deref() {
-        seed_from(
-            &plan,
-            seed,
-            &git_bin,
-            total - 1,
-            total,
-            dry_run,
-            progress,
-            runner,
-        )?;
-    }
-
+    let devenv = exec::devenv_bin();
     let cmd = Cmd::new(argv::up_argv(&devenv, &plan)).with_cwd(plan.project_dir.clone());
     progress.phase(total, total, "devenv");
     if dry_run {
@@ -247,14 +68,435 @@ pub fn up(
     exe.exec(&exec::non_interactive(cmd))
 }
 
+/// The checkout `up` acts on and the manifest it carries.
+///
+/// A named thread that no checkout holds is created first, as `pot new`
+/// would; a dry run plans it at its future path with the current manifest.
+pub(crate) fn target(
+    m: &Manifest,
+    layout: &Layout,
+    thread: Option<&str>,
+    dry_run: bool,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<(Root, Manifest)> {
+    let Some(name) = thread else {
+        return Ok((layout.current().clone(), m.clone()));
+    };
+    if !is_plain_name(name) {
+        return Err(ConfigError::InvalidThread {
+            name: name.to_string(),
+        }
+        .into());
+    }
+    if let Some(root) = layout.find(name)? {
+        let m = if root.path == m.root {
+            m.clone()
+        } else {
+            thread::manifest(layout, root)?
+        };
+        return Ok((root.clone(), m));
+    }
+    let root = new::create_root(m, layout, name, dry_run, progress, runner)?;
+    if dry_run {
+        let mut planned = m.clone();
+        planned.root = root.path.clone();
+        for profile in planned.profiles.values_mut() {
+            if let Ok(rel) = profile.devenv_dir.strip_prefix(&m.root) {
+                profile.devenv_dir = root.path.join(rel);
+            }
+        }
+        return Ok((root, planned));
+    }
+    let m = Manifest::load(&root.path)?.with_primary(&layout.primary);
+    Ok((root, m))
+}
+
+/// Pick the thread branch and plan the thread.
+pub(crate) fn plan_for(
+    m: &Manifest,
+    root: &Root,
+    profile: &str,
+    branch: Option<&str>,
+    base: Option<&str>,
+    runner: &dyn Runner,
+) -> Result<ThreadPlan> {
+    let resolved = m.profile(profile)?;
+    let branch = match branch {
+        Some(branch) => branch.to_string(),
+        None => match existing_branch(m, root, &resolved.repos, runner)? {
+            Some(branch) => branch,
+            None => plan::default_branch(root, &m.stack.default_branch),
+        },
+    };
+    plan::thread_plan(m, profile, root, &branch, base)
+}
+
+/// The branch the thread's existing repos already share, if any.
+///
+/// A thread root's repo worktree counts when its clone registers it; in the
+/// primary checkout a clone counts when it is off its ref. Two different
+/// branches are an error, because the thread branch must be one name.
+fn existing_branch(
+    m: &Manifest,
+    root: &Root,
+    repos: &[crate::config::ResolvedRepo],
+    runner: &dyn Runner,
+) -> Result<Option<String>> {
+    let git_bin = exec::git_bin();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for repo in repos {
+        let path = root.path.join(&repo.clone_rel);
+        if !clone::is_git_checkout(&repo.clone) || !path.is_dir() {
+            continue;
+        }
+        let entries = git::worktrees(runner, &git_bin, &repo.clone)
+            .with_context(|| format!("cannot list the worktrees of repo '{}'", repo.name))?;
+        let Some(entry) = git::worktree_at(&entries, &path) else {
+            continue;
+        };
+        let Some(branch) = entry.branch.clone() else {
+            continue;
+        };
+        if root.primary && branch == repo.base_ref {
+            continue;
+        }
+        found.push((repo.name.clone(), branch));
+    }
+    let _ = m;
+    let mut names: Vec<&str> = found.iter().map(|(_, branch)| branch.as_str()).collect();
+    names.sort();
+    names.dedup();
+    match names.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one.to_string())),
+        _ => bail!(
+            "thread '{}' has repos on different branches: {}\nhint: check out one branch in every repo of the thread, or pass --branch",
+            root.name,
+            found
+                .iter()
+                .map(|(repo, branch)| format!("{repo} on {branch}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Create or resume every repo of the thread, then seed it. Returns the phase
+/// count, so `up` can number the devenv phase after it.
+///
+/// For each repo, pot reads the canonical clone's worktree list: a worktree
+/// already at the planned path is resumed without a call, a branch checked out
+/// elsewhere stops the run, and otherwise the worktree is created, with a new
+/// branch from the base or on the existing branch. Missing canonical clones
+/// are reported (and created on a real run) first.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn materialize(
+    m: &Manifest,
+    layout: &Layout,
+    plan: &ThreadPlan,
+    profile: &str,
+    dry_run: bool,
+    devenv_phase: bool,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<usize> {
+    let git_bin = exec::git_bin();
+    let twig = if m.stack.worktree_backend == WorktreeBackend::Twig && !plan.primary {
+        exec::twig_cmd()?
+    } else {
+        Vec::new()
+    };
+    let backend = m.stack.worktree_backend;
+    let mut materialized: Vec<&Worktree> = Vec::new();
+
+    if !dry_run {
+        if devenv_phase {
+            exec::require_devenv()?;
+        }
+        require_profile(plan)?;
+    }
+
+    // One phase for the thread itself, one per repo, optionally one to seed
+    // from another thread, one to hand off to devenv.
+    let total =
+        plan.worktrees.len() + 1 + usize::from(devenv_phase) + usize::from(plan.seed.is_some());
+    progress.phase(
+        1,
+        total,
+        format!(
+            "thread \"{}\" on branch {} ({} repo(s))",
+            plan.thread,
+            plan.branch,
+            plan.worktrees.len()
+        ),
+    );
+
+    if plan.primary {
+        switch_clones(m, plan, &git_bin, total, dry_run, progress, runner)?;
+    } else {
+        for (index, worktree) in plan.worktrees.iter().enumerate() {
+            progress.phase(index + 2, total, format!("repo {}", worktree.repo));
+
+            if !clone::is_git_checkout(&worktree.clone) {
+                clone::ensure_repo(m, &worktree.repo, progress, runner, dry_run)?;
+                if dry_run {
+                    // The branch cannot exist in a clone that does not exist yet,
+                    // so print the create form without asking git.
+                    let create = create_cmd(
+                        backend,
+                        &git_bin,
+                        &twig,
+                        worktree,
+                        &plan.branch,
+                        &worktree.base,
+                        true,
+                    );
+                    println!("{}", exec::shell_join(&create.argv));
+                    continue;
+                }
+            }
+
+            let list = Cmd::new(git::worktree_list_argv(&git_bin, &worktree.clone));
+            let output = match progress.run(
+                runner,
+                &list,
+                format!("repo {}: reading its worktrees", worktree.repo),
+            ) {
+                Ok(output) => output,
+                Err(err) => return Err(spawn_failure(&list, &err, &materialized)),
+            };
+            if !output.success() {
+                return Err(failure(&list, &output, &materialized));
+            }
+            let entries = git::parse_worktree_list(&output.stdout);
+
+            if let Some(existing) = git::worktree_at(&entries, &worktree.path) {
+                if existing.branch.as_deref() != Some(plan.branch.as_str()) {
+                    return Err(detail_failure(
+                        &list,
+                        &materialized,
+                        format!(
+                            "{} is already a worktree on {}, not {}\n\
+                             hint: pass the thread's branch with --branch, or remove the worktree",
+                            worktree.path.display(),
+                            existing.branch.as_deref().unwrap_or("a detached HEAD"),
+                            plan.branch
+                        ),
+                    ));
+                }
+                if !dry_run {
+                    progress.info(format!("repo {}: resuming {}", worktree.repo, plan.branch));
+                    materialized.push(worktree);
+                    println!("{} -> {}", worktree.repo, worktree.path.display());
+                }
+                continue;
+            }
+            if let Some(other) = entries
+                .iter()
+                .find(|entry| entry.branch.as_deref() == Some(plan.branch.as_str()))
+            {
+                return Err(detail_failure(
+                    &list,
+                    &materialized,
+                    format!(
+                        "branch {} is already checked out at {}\n\
+                         hint: remove that worktree, or use a different thread or --branch",
+                        plan.branch,
+                        other.path.display()
+                    ),
+                ));
+            }
+
+            let exists = Cmd::new(git::branch_exists_argv(
+                &git_bin,
+                &worktree.clone,
+                &plan.branch,
+            ));
+            let create = match git::branch_exists(runner, &git_bin, &worktree.clone, &plan.branch) {
+                Ok(exists) => !exists,
+                Err(err) => return Err(spawn_failure(&exists, &err, &materialized)),
+            };
+            let base = if create {
+                match git::resolve_base(runner, &git_bin, &worktree.clone, &worktree.base) {
+                    Ok(base) => base,
+                    Err(err) => return Err(spawn_failure(&exists, &err, &materialized)),
+                }
+            } else {
+                worktree.base.clone()
+            };
+            let cmd = create_cmd(
+                backend,
+                &git_bin,
+                &twig,
+                worktree,
+                &plan.branch,
+                &base,
+                create,
+            );
+
+            if dry_run {
+                println!("{}", exec::shell_join(&cmd.argv));
+                continue;
+            }
+
+            progress.info(if create {
+                format!(
+                    "repo {}: creating {} from {}",
+                    worktree.repo, plan.branch, worktree.base
+                )
+            } else {
+                format!("repo {}: checking out {}", worktree.repo, plan.branch)
+            });
+            if let Some(parent) = worktree.path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("cannot create {}", parent.display()))?;
+            }
+            let output = match progress.run(
+                runner,
+                &cmd,
+                format!(
+                    "repo {}: creating worktree at {}",
+                    worktree.repo,
+                    worktree.path.display()
+                ),
+            ) {
+                Ok(output) => output,
+                Err(err) => return Err(spawn_failure(&cmd, &err, &materialized)),
+            };
+            if !output.success() {
+                return Err(failure(&cmd, &output, &materialized));
+            }
+            if !worktree.path.is_dir() {
+                return Err(detail_failure(
+                    &cmd,
+                    &materialized,
+                    format!(
+                        "the command reported success but {} does not exist\n\
+                         hint: run the command by hand to see its output",
+                        worktree.path.display()
+                    ),
+                ));
+            }
+
+            materialized.push(worktree);
+            println!("{} -> {}", worktree.repo, worktree.path.display());
+        }
+    }
+
+    if !dry_run {
+        prepare_project(plan, profile)?;
+    }
+
+    if let Some(seed) = plan.seed.as_deref() {
+        let index = plan.worktrees.len() + 2;
+        seed_from(
+            layout, plan, seed, &git_bin, index, total, dry_run, progress, runner,
+        )?;
+    }
+    Ok(total)
+}
+
+/// The primary checkout's thread: each canonical clone is switched to the
+/// thread branch, created from its ref when it does not exist yet.
+fn switch_clones(
+    m: &Manifest,
+    plan: &ThreadPlan,
+    git_bin: &str,
+    total: usize,
+    dry_run: bool,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    let mut materialized: Vec<&Worktree> = Vec::new();
+    for (index, worktree) in plan.worktrees.iter().enumerate() {
+        progress.phase(index + 2, total, format!("repo {}", worktree.repo));
+        if !clone::is_git_checkout(&worktree.clone) {
+            clone::ensure_repo(m, &worktree.repo, progress, runner, dry_run)?;
+            if dry_run {
+                let cmd = Cmd::new(git::switch_argv(
+                    git_bin,
+                    &worktree.clone,
+                    &plan.branch,
+                    Some(&worktree.base),
+                ));
+                println!("{}", cmd.display());
+                continue;
+            }
+        }
+
+        let entries = git::worktrees(runner, git_bin, &worktree.clone)
+            .with_context(|| format!("cannot list the worktrees of repo '{}'", worktree.repo))?;
+        let here = git::worktree_at(&entries, &worktree.clone);
+        if here.and_then(|entry| entry.branch.as_deref()) == Some(plan.branch.as_str()) {
+            if !dry_run {
+                progress.info(format!("repo {}: resuming {}", worktree.repo, plan.branch));
+                materialized.push(worktree);
+                println!("{} -> {}", worktree.repo, worktree.path.display());
+            }
+            continue;
+        }
+        if let Some(other) = entries.iter().find(|entry| {
+            entry.branch.as_deref() == Some(plan.branch.as_str())
+                && !git::same_path(&entry.path, &worktree.clone)
+        }) {
+            return Err(detail_failure(
+                &Cmd::new(git::worktree_list_argv(git_bin, &worktree.clone)),
+                &materialized,
+                format!(
+                    "branch {} is already checked out at {}\n\
+                     hint: that checkout holds the thread; work there, or pick another --branch",
+                    plan.branch,
+                    other.path.display()
+                ),
+            ));
+        }
+
+        let create = !git::branch_exists(runner, git_bin, &worktree.clone, &plan.branch)?;
+        let base = if create {
+            Some(git::resolve_base(
+                runner,
+                git_bin,
+                &worktree.clone,
+                &worktree.base,
+            )?)
+        } else {
+            None
+        };
+        let cmd = Cmd::new(git::switch_argv(
+            git_bin,
+            &worktree.clone,
+            &plan.branch,
+            base.as_deref(),
+        ));
+        if dry_run {
+            println!("{}", cmd.display());
+            continue;
+        }
+        progress.info(format!(
+            "repo {}: switching the canonical clone to {}",
+            worktree.repo, plan.branch
+        ));
+        let output = progress.run(runner, &cmd, format!("repo {}: git switch", worktree.repo))?;
+        if !output.success() {
+            return Err(failure(&cmd, &output, &materialized));
+        }
+        materialized.push(worktree);
+        println!("{} -> {}", worktree.repo, worktree.path.display());
+    }
+    Ok(())
+}
+
 /// Copy one repo's gitignored files from the seed thread into this thread.
 ///
-/// The source is `threads/<seed>/<repo>`, used only when the repo's canonical
-/// clone registers it as a worktree. A missing or foreign seed folder, an
+/// The source is the seed thread's worktree of the repo, at the same path
+/// inside its checkout, used only when the repo's canonical clone registers it
+/// as a worktree (the primary checkout's clone counts as its main worktree). A missing or foreign seed folder, an
 /// unreadable listing, or a failed copy is a warning: the thread still starts,
 /// just cold.
 #[allow(clippy::too_many_arguments)]
 fn seed_from(
+    layout: &Layout,
     plan: &ThreadPlan,
     seed: &str,
     git_bin: &str,
@@ -265,6 +507,21 @@ fn seed_from(
     runner: &dyn Runner,
 ) -> Result<()> {
     progress.phase(index, total, format!("seeding from thread \"{seed}\""));
+    let seed_root = match layout.find(seed) {
+        Ok(Some(root)) => root.path.clone(),
+        Ok(None) => {
+            progress.warn(format!(
+                "no thread '{seed}' to seed from; the thread starts without the seed's files"
+            ));
+            return Ok(());
+        }
+        Err(err) => {
+            progress.warn(format!(
+                "{err:#}; the thread starts without the seed's files"
+            ));
+            return Ok(());
+        }
+    };
 
     for worktree in &plan.worktrees {
         let skip = |why: String| {
@@ -277,7 +534,7 @@ fn seed_from(
             skip(format!("no canonical clone to check thread {seed} against"));
             continue;
         }
-        let Some(source) = seed_worktree_path(worktree, seed) else {
+        let Some(source) = seed_worktree_path(plan, worktree, &seed_root) else {
             skip(format!(
                 "cannot derive the seed path from {}",
                 worktree.path.display()
@@ -378,11 +635,15 @@ fn seed_from(
     Ok(())
 }
 
-/// `<root>/threads/<seed>/<repo>`, derived from this thread's worktree path so
-/// the plan needs no root of its own.
-fn seed_worktree_path(worktree: &Worktree, seed: &str) -> Option<std::path::PathBuf> {
-    let threads = worktree.path.parent()?.parent()?;
-    Some(threads.join(seed).join(&worktree.repo))
+/// The seed thread's worktree at the same place in its checkout as this
+/// thread's worktree is in this one.
+fn seed_worktree_path(
+    plan: &ThreadPlan,
+    worktree: &Worktree,
+    seed_root: &std::path::Path,
+) -> Option<PathBuf> {
+    let rel = worktree.path.strip_prefix(&plan.root).ok()?;
+    Some(seed_root.join(rel))
 }
 
 /// The command that materializes one worktree, depending on the stack's

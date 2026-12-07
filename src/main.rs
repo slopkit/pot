@@ -5,6 +5,7 @@ use anyhow::Result;
 use clap::Parser;
 use pot::cli::{Args, Command};
 use pot::config::{is_usage_error, ConfigError, Manifest};
+use pot::layout::Layout;
 use pot::progress::Progress;
 
 fn main() -> ExitCode {
@@ -36,6 +37,18 @@ fn run() -> Result<()> {
     let progress = Progress::new(args.quiet);
     let runner = pot::exec::SystemRunner;
     let exe = pot::exec::SystemExec;
+    let (m, layout) = stack(&progress)?;
+    // Every command that works on threads needs the new layout; `migrate`
+    // makes it, and `doctor`, `clone` and `ci` do not read threads.
+    if !matches!(
+        args.command,
+        Command::Migrate { .. }
+            | Command::Doctor { .. }
+            | Command::Clone { .. }
+            | Command::Ci { .. }
+    ) {
+        layout.refuse_legacy()?;
+    }
     match args.command {
         Command::Up {
             profile,
@@ -44,7 +57,8 @@ fn run() -> Result<()> {
             base,
             dry_run,
         } => pot::up::up(
-            &manifest(&progress)?,
+            &m,
+            &layout,
             &profile,
             thread.as_deref(),
             branch.as_deref(),
@@ -54,16 +68,34 @@ fn run() -> Result<()> {
             &runner,
             &exe,
         ),
-        Command::Down { profile, thread } => pot::down::down(
-            &manifest(&progress)?,
-            &profile,
-            thread.as_deref(),
+        Command::New {
+            thread,
+            profile,
+            branch,
+            base,
+            dry_run,
+        } => pot::new::new(
+            &m,
+            &layout,
+            &thread,
+            profile.as_deref(),
+            branch.as_deref(),
+            base.as_deref(),
+            dry_run,
             &progress,
             &runner,
         ),
-        Command::Status { thread, json } => pot::status::status(
-            &manifest(&progress)?,
+        Command::Migrate { keep, dry_run } => {
+            pot::migrate::migrate(&m, &layout, keep.as_deref(), dry_run, &progress, &runner)
+        }
+        Command::Down { profile, thread } => {
+            pot::down::down(&m, &layout, &profile, thread.as_deref(), &progress, &runner)
+        }
+        Command::Status { thread, all, json } => pot::status::status(
+            &m,
+            &layout,
             thread.as_deref(),
+            all,
             json,
             &progress,
             &runner,
@@ -72,16 +104,8 @@ fn run() -> Result<()> {
             thread,
             dry_run,
             force,
-        } => pot::clean::clean(
-            &manifest(&progress)?,
-            &thread,
-            dry_run,
-            force,
-            &progress,
-            &runner,
-        ),
+        } => pot::clean::clean(&m, &layout, &thread, dry_run, force, &progress, &runner),
         Command::Clone { profile, dry_run } => {
-            let m = manifest(&progress)?;
             let summary = pot::clone::ensure_profile(&m, &profile, &progress, &runner, dry_run)?;
             if !dry_run {
                 progress.info(format!(
@@ -97,7 +121,8 @@ fn run() -> Result<()> {
             all,
             dry_run,
         } => pot::pull::pull(
-            &manifest(&progress)?,
+            &m,
+            &layout,
             profile.as_deref(),
             repo.as_deref(),
             all,
@@ -105,13 +130,20 @@ fn run() -> Result<()> {
             &progress,
             &runner,
         ),
-        Command::Doctor { json } => pot::doctor::doctor(&manifest(&progress)?, json, &runner),
-        Command::Ci { profile } => {
-            pot::ci::ci(&manifest(&progress)?, &profile, &progress, &runner, &exe)
-        }
-        Command::Ls => pot::ls::ls(&manifest(&progress)?),
+        Command::Doctor { json } => pot::doctor::doctor(&m, &layout, json, &runner),
+        Command::Ci { profile } => pot::ci::ci(&m, &profile, &progress, &runner, &exe),
+        Command::Ls => pot::ls::ls(&m, &layout),
         Command::Twig { .. } => unreachable!("handled before the manifest loads"),
     }
+}
+
+/// The manifest of the checkout pot runs in, and every checkout of the stack.
+/// The canonical clones always resolve to the primary checkout.
+fn stack(progress: &Progress) -> Result<(Manifest, Layout)> {
+    let m = manifest(progress)?;
+    let layout = Layout::discover(&m.root)?;
+    let m = m.with_primary(&layout.primary);
+    Ok((m, layout))
 }
 
 /// The manifest root: `POT_ROOT`, else walk up from the working directory.

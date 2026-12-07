@@ -1,18 +1,18 @@
-//! `pot ls`: the manifest's profiles and the threads on disk.
+//! `pot ls`: the manifest's profiles and the stack's threads.
 //!
 //! Pure filesystem and manifest reads: no subprocess, no state file.
 
-use std::fs;
 use std::io::{self, Write};
 
 use anyhow::Result;
 
 use crate::config::Manifest;
-use crate::thread;
+use crate::layout::Layout;
 
 /// `profiles:`, one `name  repo, repo` line each, then `threads:`, one
-/// `name  count` line each. Both sections are sorted by name.
-pub fn ls(m: &Manifest) -> Result<()> {
+/// `name  repos  path` line each, the primary checkout's thread first. The
+/// repo count is the manifest repos with a directory in the thread's checkout.
+pub fn ls(m: &Manifest, layout: &Layout) -> Result<()> {
     let mut out = io::stdout().lock();
 
     writeln!(out, "profiles:")?;
@@ -21,26 +21,21 @@ pub fn ls(m: &Manifest) -> Result<()> {
     }
 
     writeln!(out, "threads:")?;
-    for name in thread::names(m, None)? {
-        writeln!(out, "  {name}  {}", repo_count(m, &name))?;
+    for root in layout.threads() {
+        let count = m
+            .repos
+            .values()
+            .filter(|repo| root.path.join(&repo.clone_rel).is_dir())
+            .count();
+        let mark = if root.primary { " (primary)" } else { "" };
+        writeln!(
+            out,
+            "  {}  {count}  {}{mark}",
+            root.name,
+            root.path.display()
+        )?;
     }
 
     out.flush()?;
     Ok(())
-}
-
-/// The directories inside `threads/<thread>`: one per materialized repo.
-fn repo_count(m: &Manifest, thread: &str) -> usize {
-    let Ok(entries) = fs::read_dir(m.root.join("threads").join(thread)) else {
-        return 0;
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_type()
-                .map(|file_type| file_type.is_dir())
-                .unwrap_or(false)
-        })
-        .count()
 }

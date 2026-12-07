@@ -10,7 +10,12 @@ use serde::Deserialize;
 /// A parsed `pot.toml`, with every path made absolute against the root.
 #[derive(Debug, Clone)]
 pub struct Manifest {
+    /// The checkout this manifest was read from: the primary checkout or a
+    /// thread root. Profiles resolve against it.
     pub root: PathBuf,
+    /// The primary checkout, which holds the canonical clones. Equal to
+    /// `root` until [`Manifest::with_primary`] says otherwise.
+    pub primary: PathBuf,
     pub stack: Stack,
     pub repos: BTreeMap<String, Repo>,
     pub profiles: BTreeMap<String, Profile>,
@@ -22,6 +27,9 @@ pub struct Manifest {
 pub struct Stack {
     pub default_branch: String,
     pub worktree_backend: WorktreeBackend,
+    /// `[stack].threads_dir` as written: where `pot new` puts thread roots,
+    /// relative to the primary checkout. `None` means the default.
+    pub threads_dir: Option<PathBuf>,
 }
 
 /// How pot creates thread worktrees. `git` (the default) runs
@@ -57,7 +65,11 @@ impl WorktreeBackend {
 #[derive(Debug, Clone)]
 pub struct Repo {
     pub url: String,
+    /// The canonical clone, in the primary checkout.
     pub clone: PathBuf,
+    /// `clone` as written in the manifest. A thread's worktree of the repo is
+    /// `<thread root>/<clone_rel>`.
+    pub clone_rel: PathBuf,
     pub base_ref: String,
 }
 
@@ -122,9 +134,20 @@ impl Manifest {
                 backend
             }
         };
+        let threads_dir = match raw.stack.threads_dir {
+            None => None,
+            Some(text) if text.trim().is_empty() => {
+                return Err(invalid(
+                    &path,
+                    "[stack].threads_dir must not be empty".to_string(),
+                ))
+            }
+            Some(text) => Some(PathBuf::from(text)),
+        };
         let stack = Stack {
             default_branch: raw.stack.default_branch,
             worktree_backend,
+            threads_dir,
         };
 
         let mut repos = BTreeMap::new();
@@ -160,7 +183,8 @@ impl Manifest {
                 name,
                 Repo {
                     url: raw_repo.url,
-                    clone: root.join(clone_text),
+                    clone: root.join(&clone_text),
+                    clone_rel: PathBuf::from(clone_text),
                     base_ref,
                 },
             );
@@ -240,12 +264,50 @@ impl Manifest {
         }
 
         Ok(Manifest {
+            primary: root.clone(),
             root,
             stack,
             repos,
             profiles,
             warnings,
         })
+    }
+
+    /// Point the canonical clones at `primary`, the stack's primary checkout.
+    ///
+    /// A thread root has its own `pot.toml` and profiles, but every thread
+    /// branches from the one set of canonical clones in the primary checkout.
+    pub fn with_primary(mut self, primary: &Path) -> Manifest {
+        self.primary = primary.to_path_buf();
+        for repo in self.repos.values_mut() {
+            repo.clone = primary.join(&repo.clone_rel);
+        }
+        self
+    }
+
+    /// Where `pot new` creates thread roots: `[stack].threads_dir` against the
+    /// primary checkout, else `<primary>.threads` beside it.
+    pub fn threads_dir(&self) -> PathBuf {
+        match &self.stack.threads_dir {
+            Some(dir) => normalize(&self.primary.join(dir)),
+            None => {
+                let name = self
+                    .primary
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "stack".to_string());
+                let parent = self.primary.parent().unwrap_or(&self.primary);
+                parent.join(format!("{name}.threads"))
+            }
+        }
+    }
+
+    /// The thread root's worktree of `repo`: `<root>/<clone>`. In the primary
+    /// checkout that is the canonical clone itself.
+    pub fn worktree_path(&self, thread_root: &Path, repo: &str) -> Option<PathBuf> {
+        self.repos
+            .get(repo)
+            .map(|entry| thread_root.join(&entry.clone_rel))
     }
 
     /// Walk up from `start` until a directory containing `pot.toml` is found.
@@ -293,6 +355,7 @@ impl Manifest {
             repos.push(ResolvedRepo {
                 name: repo_name.clone(),
                 clone: repo.clone.clone(),
+                clone_rel: repo.clone_rel.clone(),
                 base_ref: repo.base_ref.clone(),
             });
         }
@@ -345,6 +408,24 @@ fn is_relative_path(text: &str) -> bool {
             .all(|component| matches!(component, Component::CurDir | Component::Normal(_)))
 }
 
+/// Resolve `.` and `..` without touching the filesystem, so a directory that
+/// does not exist yet still compares with the paths around it.
+pub fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn invalid(path: &Path, detail: String) -> anyhow::Error {
     ConfigError::InvalidConfig {
         detail,
@@ -367,6 +448,7 @@ pub struct Resolved {
 pub struct ResolvedRepo {
     pub name: String,
     pub clone: PathBuf,
+    pub clone_rel: PathBuf,
     pub base_ref: String,
 }
 
@@ -421,6 +503,24 @@ pub enum ConfigError {
         base_ref: String,
     },
     PullNeedsTerminal,
+    LegacyLayout {
+        threads: Vec<String>,
+    },
+    ThreadExists {
+        name: String,
+        path: PathBuf,
+    },
+    NotAStackRepo {
+        root: PathBuf,
+    },
+    ThreadsDirInside {
+        dir: PathBuf,
+        primary: PathBuf,
+    },
+    MigrateNeedsKeep {
+        root: PathBuf,
+        threads: Vec<String>,
+    },
 }
 
 impl std::fmt::Display for ConfigError {
@@ -483,6 +583,31 @@ impl std::fmt::Display for ConfigError {
             ConfigError::PullNeedsTerminal => {
                 write!(f, "`pot pull` with no argument needs a terminal on stdin")
             }
+            ConfigError::LegacyLayout { threads } => write!(
+                f,
+                "threads in the old threads/<thread> layout: {}",
+                threads.join(", ")
+            ),
+            ConfigError::ThreadExists { name, path } => {
+                write!(f, "thread '{name}' already exists at {}", path.display())
+            }
+            ConfigError::NotAStackRepo { root } => write!(
+                f,
+                "the stack root {} is not a git repository, so it can hold only one thread",
+                root.display()
+            ),
+            ConfigError::ThreadsDirInside { dir, primary } => write!(
+                f,
+                "threads_dir {} is inside the primary checkout {}",
+                dir.display(),
+                primary.display()
+            ),
+            ConfigError::MigrateNeedsKeep { root, threads } => write!(
+                f,
+                "{} holds several threads ({}); only one can stay there",
+                root.display(),
+                threads.join(", ")
+            ),
         }
     }
 }
@@ -520,6 +645,21 @@ impl ConfigError {
             ConfigError::PullNeedsTerminal => {
                 Some("pass a profile, a profile and repo, or --all")
             }
+            ConfigError::LegacyLayout { .. } => {
+                Some("run `pot migrate --dry-run`, then `pot migrate`, to give each thread its own checkout")
+            }
+            ConfigError::ThreadExists { .. } => {
+                Some("pick another name, or run `pot up <profile> --thread <name>` to start it")
+            }
+            ConfigError::NotAStackRepo { .. } => Some(
+                "commit pot.toml and profiles/ to a git repo at the stack root (with repos/ and .pot/ ignored)",
+            ),
+            ConfigError::ThreadsDirInside { .. } => Some(
+                "set [stack].threads_dir to a directory outside the stack root, such as \"../<stack>.threads\"",
+            ),
+            ConfigError::MigrateNeedsKeep { .. } => {
+                Some("pass --keep <thread> for the one that stays; the others move to threads_dir")
+            }
         }
     }
 }
@@ -547,6 +687,7 @@ struct RawManifest {
 struct RawStack {
     default_branch: String,
     worktree_backend: Option<String>,
+    threads_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

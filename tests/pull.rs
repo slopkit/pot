@@ -136,7 +136,7 @@ fn repo(stack: &Stack, name: &str) -> std::path::PathBuf {
 }
 
 fn worktree(stack: &Stack, thread: &str, name: &str) -> std::path::PathBuf {
-    stack.root().join("threads").join(thread).join(name)
+    stack.worktree(thread, name)
 }
 
 /// A clean `chat` thread with `rig` and `ui`, its project marker, and a
@@ -295,8 +295,8 @@ devenv_dir = "profiles/ops"
     assert_eq!(
         rebases,
         vec![
-            rebase(&git, &root.join("threads/chat/ui"), "main"),
-            rebase(&git, &root.join("threads/ops/ui"), "main"),
+            rebase(&git, &stack.worktree("chat", "ui"), "main"),
+            rebase(&git, &stack.worktree("ops", "ui"), "main"),
         ],
         "only the threads that list ui should replay"
     );
@@ -603,7 +603,7 @@ fn a_missing_worktree_is_one_warning_and_the_other_repos_still_replay() {
     let git = stack.git.display().to_string();
     assert_eq!(
         rebases,
-        vec![rebase(&git, &stack.root().join("threads/chat/ui"), "main")]
+        vec![rebase(&git, &stack.worktree("chat", "ui"), "main")]
     );
 }
 
@@ -633,7 +633,7 @@ fn a_directory_that_is_not_a_worktree_is_a_warning_and_a_skip() {
     assert!(
         calls
             .iter()
-            .all(|argv| !argv.iter().any(|arg| arg.contains("threads/chat/rig"))),
+            .all(|argv| !argv.iter().any(|arg| arg.contains("chat/repos/rig"))),
         "pull ran git in a directory that is not a worktree: {calls:?}"
     );
     let rebases: Vec<Vec<String>> = calls
@@ -643,7 +643,7 @@ fn a_directory_that_is_not_a_worktree_is_a_warning_and_a_skip() {
     let git = stack.git.display().to_string();
     assert_eq!(
         rebases,
-        vec![rebase(&git, &stack.root().join("threads/chat/ui"), "main")]
+        vec![rebase(&git, &stack.worktree("chat", "ui"), "main")]
     );
 }
 
@@ -663,7 +663,7 @@ fn a_detached_worktree_stops_the_preflight() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("repo rig in thread chat"), "{stderr}");
     assert!(stderr.contains("detached HEAD"), "{stderr}");
-    assert!(stderr.contains("threads/chat/rig"), "{stderr}");
+    assert!(stderr.contains("chat/repos/rig"), "{stderr}");
     assert!(
         !verbs(&git_calls(&stack))
             .iter()
@@ -777,7 +777,7 @@ fn a_running_thread_stops_the_pull_with_a_down_hint() {
 fn a_worktree_mid_rebase_stops_with_continue_and_abort_hints() {
     let stack = Stack::new();
     chat_thread(&stack);
-    std::fs::create_dir_all(stack.root().join("threads/chat/rig/.git/rebase-merge"))
+    std::fs::create_dir_all(stack.worktree("chat", "rig").join(".git/rebase-merge"))
         .expect("create rebase dir");
 
     let out = stack.pot(&["pull", "chat"]).output().expect("run pot");
@@ -790,18 +790,65 @@ fn a_worktree_mid_rebase_stops_with_continue_and_abort_hints() {
     );
     assert!(stderr.contains("rebase --continue"), "{stderr}");
     assert!(stderr.contains("rebase --abort"), "{stderr}");
-    assert!(stderr.contains("threads/chat/rig"), "{stderr}");
+    assert!(stderr.contains("chat/repos/rig"), "{stderr}");
     assert!(!verbs(&git_calls(&stack)).iter().any(|verb| verb == "fetch"));
 }
 
 #[test]
-fn a_canonical_clone_on_another_branch_stops_the_run() {
+fn a_canonical_clone_on_a_thread_branch_moves_its_ref_without_a_checkout() {
     let stack = Stack::new();
     chat_thread(&stack);
-    let fixtures = stack.git_fixtures(&[("rig", "head", "develop\n")]);
+    let fixtures =
+        stack.git_fixtures(&[("rig", "head", "stack/stack\n"), ("rig", "behind", "1\n")]);
 
     let out = stack
-        .pot(&["pull", "chat"])
+        .pot(&["pull", "chat", "rig"])
+        .env("GIT_FIXTURES_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert!(
+        out.status.success(),
+        "pull: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let git = stack.git.display().to_string();
+    let clone = stack.root().join("repos/rig");
+    let calls = git_calls(&stack);
+    let clone_calls: Vec<Vec<String>> = calls
+        .into_iter()
+        .filter(|argv| argv.get(2) == Some(&clone.display().to_string()))
+        .collect();
+    assert_eq!(
+        clone_calls,
+        vec![
+            head(&git, &clone),
+            fetch(&git, &clone, "origin", "main"),
+            rev_count(&git, &clone, "origin/main..main"),
+            rev_count(&git, &clone, "main..origin/main"),
+            vec![
+                git.clone(),
+                "-C".into(),
+                clone.display().to_string(),
+                "fetch".into(),
+                ".".into(),
+                "origin/main:main".into(),
+            ],
+        ],
+        "no dirty check and no merge in a clone that holds a thread"
+    );
+}
+
+#[test]
+fn a_canonical_clone_on_a_detached_head_stops_the_run() {
+    let stack = Stack::new();
+    stack.thread("chat", &["ui"]);
+    stack.project("chat", "chat");
+    let fixtures = stack.git_fixtures(&[("rig", "head", "HEAD\n")]);
+
+    let out = stack
+        .pot(&["pull", "chat", "rig"])
         .env("GIT_FIXTURES_DIR", &fixtures)
         .output()
         .expect("run pot");
@@ -809,10 +856,10 @@ fn a_canonical_clone_on_another_branch_stops_the_run() {
     assert_eq!(out.status.code(), Some(1), "pull: {:?}", out.status);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("repo rig: canonical clone"), "{stderr}");
-    assert!(stderr.contains("develop"), "{stderr}");
+    assert!(stderr.contains("detached HEAD"), "{stderr}");
     assert!(
         !verbs(&git_calls(&stack)).iter().any(|verb| verb == "fetch"),
-        "pull fetched from a clone on the wrong branch"
+        "pull fetched into a detached clone"
     );
 }
 
@@ -884,7 +931,10 @@ fn a_missing_clone_is_created_then_checked_out() {
     let calls = git_calls(&stack);
     let ui_calls: Vec<Vec<String>> = calls
         .into_iter()
-        .filter(|argv| argv.iter().any(|arg| arg.contains("repos/ui")))
+        .filter(|argv| {
+            let ui = root.join("repos/ui").display().to_string();
+            argv.iter().any(|arg| arg.contains(&ui))
+        })
         .collect();
     assert_eq!(ui_calls, expected);
 }
@@ -944,7 +994,7 @@ fn a_rebase_conflict_stops_at_the_first_thread_and_reports_progress() {
         stderr.contains("repo rig in thread aaa failed to rebase onto main"),
         "{stderr}"
     );
-    assert!(stderr.contains("threads/aaa/rig"), "{stderr}");
+    assert!(stderr.contains("aaa/repos/rig"), "{stderr}");
     assert!(stderr.contains("rebase --continue"), "{stderr}");
     assert!(stderr.contains("rebase --abort"), "{stderr}");
     assert!(stderr.contains("replayed: none"), "{stderr}");
@@ -979,7 +1029,7 @@ fn a_rebase_that_fails_without_leaving_a_rebase_says_so() {
     assert_eq!(out.status.code(), Some(1), "pull: {:?}", out.status);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("not mid-rebase"), "{stderr}");
-    assert!(stderr.contains("threads/chat/rig"), "{stderr}");
+    assert!(stderr.contains("chat/repos/rig"), "{stderr}");
 }
 
 #[test]
@@ -1018,7 +1068,7 @@ fn a_dry_run_prints_the_commands_and_runs_none_of_them() {
     for repo in ["rig", "ui"] {
         expected.push(format!(
             "{git} -C {} rebase main",
-            root.join("threads/chat").join(repo).display()
+            stack.worktree("chat", repo).display()
         ));
     }
     let printed: Vec<&str> = stdout.lines().collect();
@@ -1098,7 +1148,7 @@ fn a_dry_run_prints_the_clone_and_checkout_for_a_missing_clone() {
     assert!(
         git_calls(&stack)
             .iter()
-            .all(|argv| !argv.iter().any(|arg| arg.contains("repos/ui"))),
+            .all(|argv| !argv.iter().any(|arg| arg.contains(&ui))),
         "the dry run touched the missing clone"
     );
 }

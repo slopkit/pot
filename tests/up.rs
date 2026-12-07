@@ -30,12 +30,30 @@ fn add_new(stack: &Stack, repo: &str, thread: &str, branch: &str, base: &str) ->
     ])
 }
 
+/// `git -C <stack> worktree add -b stack/<thread> <threads_dir>/<thread> HEAD`
+fn add_root(stack: &Stack, thread: &str) -> String {
+    line(&[
+        "git".to_string(),
+        "-C".to_string(),
+        stack.root().display().to_string(),
+        "worktree".to_string(),
+        "add".to_string(),
+        "-b".to_string(),
+        format!("stack/{thread}"),
+        stack.thread_root(thread).display().to_string(),
+        "HEAD".to_string(),
+    ])
+}
+
 /// The devenv line `pot up` ends with for the default two-repo profile.
 fn devenv_line(stack: &Stack, thread: &str) -> String {
     line(&[
         stack.devenv.display().to_string(),
         "--from".to_string(),
-        format!("path:{}", stack.root().join("profiles/chat").display()),
+        format!(
+            "path:{}",
+            stack.thread_root(thread).join("profiles/chat").display()
+        ),
         "-o".to_string(),
         "rig".to_string(),
         format!("path:{}", stack.worktree(thread, "rig").display()),
@@ -56,12 +74,13 @@ fn dry_run_prints_the_create_commands_and_creates_nothing() {
     let stack = Stack::real();
 
     let out = stack
-        .pot(&["up", "chat", "--dry-run"])
+        .pot(&["up", "chat", "--thread", "chat", "--dry-run"])
         .output()
         .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
     let expected = vec![
+        add_root(&stack, "chat"),
         add_new(&stack, "rig", "chat", "stack/chat", "refs/heads/main"),
         add_new(&stack, "ui", "chat", "stack/chat", "refs/heads/main"),
         devenv_line(&stack, "chat"),
@@ -69,8 +88,8 @@ fn dry_run_prints_the_create_commands_and_creates_nothing() {
     let printed: Vec<String> = stdout(&out).lines().map(str::to_string).collect();
     assert_eq!(printed, expected);
     assert!(
-        !stack.root().join("threads").exists(),
-        "dry run created threads/"
+        !stack.thread_root("chat").exists(),
+        "dry run created the thread's checkout"
     );
     assert!(
         stack.calls().is_empty(),
@@ -78,8 +97,8 @@ fn dry_run_prints_the_create_commands_and_creates_nothing() {
         stack.calls()
     );
     assert!(
-        !stack.root().join(".pot/threads/chat").exists(),
-        "dry run wrote the project directory"
+        !stack.root().join(".pot/profile").exists(),
+        "dry run wrote a profile marker"
     );
 }
 
@@ -87,7 +106,10 @@ fn dry_run_prints_the_create_commands_and_creates_nothing() {
 fn up_creates_each_worktree_on_the_thread_branch_then_execs_devenv() {
     let stack = Stack::real();
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
     for repo in ["rig", "ui"] {
@@ -109,12 +131,17 @@ fn up_creates_each_worktree_on_the_thread_branch_then_execs_devenv() {
     assert_eq!(line(&calls[0].argv), devenv_line(&stack, "chat"));
     assert_eq!(
         calls[0].cwd,
-        stack.root().join(".pot/threads/chat").display().to_string()
+        stack.thread_root("chat").join(".pot").display().to_string()
     );
     assert_eq!(
-        std::fs::read_to_string(stack.root().join(".pot/threads/chat/profile"))
+        std::fs::read_to_string(stack.thread_root("chat").join(".pot/profile"))
             .expect("read marker"),
         "chat\n"
+    );
+    assert_eq!(
+        branch_of(&stack, &stack.thread_root("chat")),
+        "stack/chat",
+        "the thread's checkout of the stack is on its own branch"
     );
 
     let err = stderr(&out);
@@ -130,12 +157,18 @@ fn up_creates_each_worktree_on_the_thread_branch_then_execs_devenv() {
 #[test]
 fn up_resumes_existing_worktrees_without_creating_anything() {
     let stack = Stack::real();
-    let first = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let first = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
     assert!(first.status.success(), "stderr:\n{}", stderr(&first));
     let marker = stack.worktree("chat", "rig").join("keep.txt");
     std::fs::write(&marker, "local work\n").expect("write marker");
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
     assert!(marker.is_file(), "resume replaced the worktree");
@@ -163,7 +196,7 @@ fn up_checks_out_an_existing_branch_into_a_new_worktree() {
     }
 
     let dry = stack
-        .pot(&["up", "chat", "--dry-run"])
+        .pot(&["up", "chat", "--thread", "chat", "--dry-run"])
         .output()
         .expect("run pot");
     assert!(dry.status.success(), "stderr:\n{}", stderr(&dry));
@@ -182,7 +215,10 @@ fn up_checks_out_an_existing_branch_into_a_new_worktree() {
         stdout(&dry)
     );
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
     assert_eq!(
         branch_of(&stack, &stack.worktree("chat", "rig")),
@@ -205,6 +241,8 @@ fn branch_and_base_flags_reach_the_worktree_add() {
     let out = stack
         .pot(&[
             "up",
+            "chat",
+            "--thread",
             "chat",
             "--branch",
             "feat/x",
@@ -236,7 +274,15 @@ fn a_base_only_on_origin_resolves_to_the_remote_tracking_branch() {
     );
 
     let out = stack
-        .pot(&["up", "chat", "--base", "develop", "--dry-run"])
+        .pot(&[
+            "up",
+            "chat",
+            "--thread",
+            "chat",
+            "--base",
+            "develop",
+            "--dry-run",
+        ])
         .output()
         .expect("run pot");
 
@@ -254,7 +300,10 @@ fn a_branch_checked_out_elsewhere_stops_the_run_and_names_the_path() {
     let clone = stack.clone_dir("rig");
     stack.git(&clone, &["checkout", "-q", "-b", "stack/chat"]);
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
 
     assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
     let err = stderr(&out);
@@ -271,6 +320,7 @@ fn a_branch_checked_out_elsewhere_stops_the_run_and_names_the_path() {
 #[test]
 fn a_worktree_at_the_path_on_another_branch_stops_the_run() {
     let stack = Stack::real_with_manifest(ONE_REPO);
+    stack.real_root("chat");
     let path = stack.worktree("chat", "rig");
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     stack.git(
@@ -286,7 +336,10 @@ fn a_worktree_at_the_path_on_another_branch_stops_the_run() {
         ],
     );
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat", "--branch", "stack/chat"])
+        .output()
+        .expect("run pot");
 
     assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
     let err = stderr(&out);
@@ -300,11 +353,15 @@ fn a_worktree_at_the_path_on_another_branch_stops_the_run() {
 #[test]
 fn a_failing_second_repo_reports_what_was_materialized() {
     let stack = Stack::real();
+    stack.real_root("chat");
     let ui = stack.worktree("chat", "ui");
     std::fs::create_dir_all(&ui).expect("mkdir");
     std::fs::write(ui.join("in-the-way"), "x").expect("write");
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
 
     assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
     let err = stderr(&out);
@@ -325,14 +382,14 @@ fn up_through_a_symlinked_root_resumes_instead_of_recreating() {
     let link = stack.root().with_extension("link");
     std::os::unix::fs::symlink(stack.root(), &link).expect("symlink root");
     let first = stack
-        .pot(&["up", "chat"])
+        .pot(&["up", "chat", "--thread", "chat"])
         .env("POT_ROOT", &link)
         .output()
         .expect("run pot");
     assert!(first.status.success(), "stderr:\n{}", stderr(&first));
 
     let out = stack
-        .pot(&["up", "chat"])
+        .pot(&["up", "chat", "--thread", "chat"])
         .env("POT_ROOT", &link)
         .output()
         .expect("run pot");
@@ -352,7 +409,7 @@ fn dry_run_for_a_missing_clone_prints_the_clone_and_the_create_form() {
     std::fs::remove_dir_all(stack.clone_dir("ui")).expect("remove clone");
 
     let out = stack
-        .pot(&["up", "chat", "--dry-run"])
+        .pot(&["up", "chat", "--thread", "chat", "--dry-run"])
         .output()
         .expect("run pot");
 
@@ -604,6 +661,7 @@ fn the_copy_never_writes_through_a_symlinked_destination_folder() {
         write(&seed.join("node_modules/pkg/index.js"), "x\n");
     });
     let outside = tempfile::tempdir().expect("tempdir");
+    stack.real_root("t1");
     let t1 = stack.worktree("t1", "rig");
     std::fs::create_dir_all(t1.parent().unwrap()).expect("mkdir");
     stack.git(
@@ -636,6 +694,7 @@ fn the_copy_never_writes_through_a_symlinked_destination_folder() {
 #[test]
 fn a_seed_folder_that_is_not_a_worktree_is_a_warning() {
     let stack = Stack::real_with_manifest(SEED_ONE);
+    stack.real_root("cache");
     write(&stack.worktree("cache", "rig").join(".env"), "x\n");
 
     let out = up_t1(&stack);
@@ -651,10 +710,25 @@ fn a_seed_folder_that_is_not_a_worktree_is_a_warning() {
 #[test]
 fn a_missing_seed_worktree_is_a_warning_not_a_failure() {
     let stack = Stack::real_with_manifest(SEED_ONE);
+    stack.real_root("cache");
 
     let out = up_t1(&stack);
 
     assert!(stderr(&out).contains("has no worktree"), "{}", stderr(&out));
+    assert_eq!(stack.calls().len(), 1, "devenv still starts");
+}
+
+#[test]
+fn a_missing_seed_thread_is_a_warning_not_a_failure() {
+    let stack = Stack::real_with_manifest(SEED_ONE);
+
+    let out = up_t1(&stack);
+
+    assert!(
+        stderr(&out).contains("no thread 'cache' to seed from"),
+        "{}",
+        stderr(&out)
+    );
     assert_eq!(stack.calls().len(), 1, "devenv still starts");
 }
 
@@ -707,7 +781,10 @@ fn is_twig(call: &helpers::Call) -> bool {
 fn twig_backend_creates_worktrees_through_twig_from_the_clone() {
     let stack = Stack::real_with_manifest(TWIG_MANIFEST);
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
     let calls = stack.calls();
@@ -733,7 +810,7 @@ fn twig_backend_creates_worktrees_through_twig_from_the_clone() {
 fn twig_backend_dry_run_prints_the_twig_command() {
     let stack = Stack::real_with_manifest(TWIG_MANIFEST);
     let out = stack
-        .pot(&["up", "chat", "--dry-run"])
+        .pot(&["up", "chat", "--thread", "chat", "--dry-run"])
         .output()
         .expect("run pot");
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
@@ -753,7 +830,10 @@ fn twig_backend_resumes_a_registered_worktree_without_calling_twig() {
     let stack = Stack::real_with_manifest(TWIG_MANIFEST);
     stack.real_thread("chat", &["rig", "ui"]);
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
     assert!(!stack.calls().iter().any(is_twig), "{:?}", stack.calls());
@@ -764,7 +844,7 @@ fn quiet_suppresses_progress_but_keeps_the_dry_run_plan() {
     let stack = Stack::real();
 
     let out = stack
-        .pot(&["up", "chat", "--dry-run"])
+        .pot(&["up", "chat", "--thread", "chat", "--dry-run"])
         .env("POT_QUIET", "1")
         .output()
         .expect("run pot");
@@ -781,11 +861,15 @@ fn quiet_suppresses_progress_but_keeps_the_dry_run_plan() {
 #[test]
 fn down_runs_devenv_down_in_the_thread_project_and_keeps_worktrees() {
     let stack = Stack::new();
-    let root = stack.root();
+    let root = stack.thread_root("chat");
     let devenv = stack.devenv.display().to_string();
+    stack.thread("chat", &["rig"]);
     stack.project("chat", "chat");
 
-    let out = stack.pot(&["down", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["down", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
     assert!(out.status.success(), "status: {:?}", out.status);
 
     let calls = stack.calls();
@@ -797,23 +881,24 @@ fn down_runs_devenv_down_in_the_thread_project_and_keeps_worktrees() {
     ]];
     let actual: Vec<Vec<String>> = calls.iter().map(|call| call.argv.clone()).collect();
     assert_eq!(actual, expected);
-    assert_eq!(
-        calls[0].cwd,
-        root.join(".pot/threads/chat").display().to_string()
+    assert_eq!(calls[0].cwd, root.join(".pot").display().to_string());
+    assert!(
+        stack.worktree("chat", "rig").is_dir(),
+        "down removed a worktree"
     );
 }
 
 #[test]
 fn down_from_a_worktree_stops_that_thread() {
     let stack = Stack::new();
-    let root = stack.root();
+    let root = stack.thread_root("t1");
     let devenv = stack.devenv.display().to_string();
     stack.thread("t1", &["web"]);
     stack.project("t1", "chat");
 
     let out = stack
         .pot(&["down", "chat"])
-        .current_dir(root.join("threads/t1/web"))
+        .current_dir(stack.worktree("t1", "web"))
         .output()
         .expect("run pot");
 
@@ -828,10 +913,7 @@ fn down_from_a_worktree_stops_that_thread() {
             "down".to_string(),
         ]
     );
-    assert_eq!(
-        calls[0].cwd,
-        root.join(".pot/threads/t1").display().to_string()
-    );
+    assert_eq!(calls[0].cwd, root.join(".pot").display().to_string());
 }
 
 #[test]
@@ -849,7 +931,7 @@ fn down_refuses_a_thread_with_no_project() {
 #[test]
 fn down_exits_1_when_the_child_fails() {
     let stack = Stack::new();
-    stack.project("chat", "chat");
+    stack.primary_project("chat");
 
     let out = stack
         .pot(&["down", "chat"])
@@ -895,7 +977,7 @@ fn a_missing_profile_dir_fails_before_any_worktree_is_created() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("directory is missing"), "{stderr}");
     assert!(stderr.contains("pot doctor"), "{stderr}");
-    assert!(!root.join("threads/chat").exists(), "up wrote worktrees");
+    assert!(!root.join(".pot/profile").exists(), "up wrote the project");
 }
 
 #[test]
@@ -933,7 +1015,7 @@ fn twig_backend_runs_the_linked_twig_through_pot_itself() {
     let stack = Stack::real_with_manifest(TWIG_MANIFEST);
 
     let out = stack
-        .pot(&["up", "chat", "--quiet"])
+        .pot(&["up", "chat", "--thread", "chat", "--quiet"])
         .env_remove("POT_TWIG")
         .env("TWIG_TRACE", "1")
         .output()
@@ -980,4 +1062,146 @@ fn pot_twig_is_git_twig() {
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
     assert_eq!(branch_of(&stack, &path), "by-hand");
+}
+
+#[test]
+fn up_in_the_primary_checkout_switches_the_canonical_clones_to_its_thread() {
+    let stack = Stack::real();
+
+    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    for repo in ["rig", "ui"] {
+        assert_eq!(branch_of(&stack, &stack.clone_dir(repo)), "stack/stack");
+    }
+    let calls = stack.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(
+        calls[0].cwd,
+        stack.root().join(".pot").display().to_string()
+    );
+    assert!(
+        calls[0]
+            .argv
+            .contains(&format!("path:{}", stack.clone_dir("rig").display())),
+        "{calls:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(stack.root().join(".pot/profile")).expect("marker"),
+        "chat\n"
+    );
+    assert!(
+        !stack.threads_dir().exists(),
+        "the primary thread made a checkout"
+    );
+
+    let again = stack.pot(&["up", "chat"]).output().expect("run pot");
+    assert!(again.status.success(), "stderr:\n{}", stderr(&again));
+    assert!(
+        stderr(&again).contains("repo rig: resuming stack/stack"),
+        "{}",
+        stderr(&again)
+    );
+}
+
+#[test]
+fn up_adopts_a_checkout_made_by_hand_and_keeps_its_branch() {
+    let stack = Stack::real();
+    let root = stack.thread_root("t3-made");
+    std::fs::create_dir_all(stack.threads_dir()).expect("mkdir");
+    stack.git(
+        stack.root(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wito/feature",
+            &root.display().to_string(),
+            "HEAD",
+        ],
+    );
+    stack.git(
+        &stack.clone_dir("rig"),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wito/feature",
+            &root.join("repos/rig").display().to_string(),
+            "main",
+        ],
+    );
+
+    let out = stack
+        .pot(&["up", "chat"])
+        .current_dir(root.join("repos/rig"))
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("repo rig: resuming wito/feature"), "{err}");
+    assert!(
+        err.contains("repo ui: creating wito/feature from main"),
+        "{err}"
+    );
+    assert_eq!(branch_of(&stack, &root.join("repos/ui")), "wito/feature");
+    assert_eq!(
+        stack.calls()[0].cwd,
+        std::fs::canonicalize(&root)
+            .expect("root")
+            .join(".pot")
+            .display()
+            .to_string()
+    );
+
+    let ls = stack.pot(&["ls"]).output().expect("run pot");
+    assert!(stdout(&ls).contains("  t3-made  2  "), "{}", stdout(&ls));
+}
+
+#[test]
+fn repos_on_two_branches_are_refused() {
+    let stack = Stack::real();
+    stack.real_root("chat");
+    for (repo, branch) in [("rig", "one"), ("ui", "two")] {
+        stack.git(
+            &stack.clone_dir(repo),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                &stack.worktree("chat", repo).display().to_string(),
+                "main",
+            ],
+        );
+    }
+
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("repos on different branches: rig on one, ui on two"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn the_old_layout_is_refused_with_a_migrate_hint() {
+    let stack = Stack::new();
+    std::fs::create_dir_all(stack.root().join("threads/old/rig")).expect("mkdir");
+
+    let out = stack.pot(&["status"]).output().expect("run pot");
+
+    assert_eq!(out.status.code(), Some(2), "stderr:\n{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("old threads/<thread> layout"), "{err}");
+    assert!(err.contains("pot migrate"), "{err}");
 }

@@ -79,6 +79,46 @@ pub fn worktree_add_argv(
 /// `git -C <clone> worktree remove --force <path>`
 ///
 /// One `--force` discards local changes and untracked files; a locked
+/// `git -C <clone> switch <branch>`, or `switch -c <branch> <base>` to create
+/// it: the primary checkout's thread works in the canonical clone itself.
+pub fn switch_argv(
+    git: &str,
+    clone: &Path,
+    branch: &str,
+    create_from: Option<&str>,
+) -> Vec<String> {
+    match create_from {
+        Some(base) => argv(git, clone, &["switch", "-c", branch, base]),
+        None => argv(git, clone, &["switch", branch]),
+    }
+}
+
+/// `git -C <worktree> worktree move <from> <to>`
+pub fn worktree_move_argv(git: &str, clone: &Path, from: &Path, to: &Path) -> Vec<String> {
+    let mut argv = argv(git, clone, &["worktree", "move"]);
+    argv.push(from.display().to_string());
+    argv.push(to.display().to_string());
+    argv
+}
+
+/// `git -C <clone> worktree repair <worktree>…`
+pub fn worktree_repair_argv(git: &str, clone: &Path, worktrees: &[PathBuf]) -> Vec<String> {
+    let mut argv = argv(git, clone, &["worktree", "repair"]);
+    argv.extend(worktrees.iter().map(|path| path.display().to_string()));
+    argv
+}
+
+/// `git -C <clone> fetch . origin/<ref>:<ref>`: fast-forward a local branch
+/// that is not checked out to its fetched origin, without touching any work
+/// tree. git refuses a non-fast-forward and a branch checked out anywhere.
+pub fn fast_forward_ref_argv(git: &str, clone: &Path, reference: &str) -> Vec<String> {
+    argv(
+        git,
+        clone,
+        &["fetch", ".", &format!("origin/{reference}:{reference}")],
+    )
+}
+
 /// worktree still refuses, which is the user's lock to lift.
 pub fn worktree_remove_argv(git: &str, clone: &Path, path: &Path) -> Vec<String> {
     argv(
@@ -112,6 +152,33 @@ pub fn status_argv(git: &str, worktree: &Path) -> Vec<String> {
             "--ignore-submodules=none",
         ],
     )
+}
+
+/// `status_argv` limited to the stack's own files: the thread's repo
+/// worktrees and its `.pot` project live inside a thread root but are not part
+/// of the stack repo, so they are excluded by pathspec.
+pub fn status_excluding_argv(git: &str, worktree: &Path, excludes: &[PathBuf]) -> Vec<String> {
+    let mut argv = status_argv(git, worktree);
+    argv.push("--".to_string());
+    argv.push(".".to_string());
+    for path in excludes {
+        argv.push(format!(":(exclude){}", path.display()));
+    }
+    argv
+}
+
+/// Local changes in the stack's own files of a checkout.
+pub fn stack_changes(
+    runner: &dyn Runner,
+    git: &str,
+    worktree: &Path,
+    excludes: &[PathBuf],
+) -> Result<Changes> {
+    let output = run_checked(
+        runner,
+        &Cmd::new(status_excluding_argv(git, worktree, excludes)),
+    )?;
+    Ok(parse_status(&output.stdout))
 }
 
 /// `git -C <clone> rev-list --count <range>`

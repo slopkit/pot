@@ -21,17 +21,21 @@ pub struct Args {
 pub enum Command {
     /// Materialize a thread and start its stack
     ///
-    /// Clones missing canonical repos, creates or reuses one worktree per repo,
-    /// then runs devenv in the thread's own project directory. Each thread has
-    /// its own process manager, ports, and `.devenv` state.
+    /// Clones missing canonical repos, creates or reuses the thread's worktree
+    /// of each repo, then runs devenv in the thread's `.pot` project. Each
+    /// thread has its own checkout of the stack, process manager, ports, and
+    /// `.devenv` state.
     Up {
         /// Profile declared in pot.toml
         profile: String,
-        /// Thread name. Default: the profile name. Letters, digits, '.', '_'
-        /// and '-' only; no leading dot.
+        /// Thread name. Default: the thread of the checkout pot runs in. A
+        /// name no checkout holds is created under `threads_dir` first.
+        /// Letters, digits, '.', '_' and '-' only; no leading dot.
         #[arg(long)]
         thread: Option<String>,
-        /// Branch created or resumed in every repo. Default: `stack/<THREAD>`
+        /// Branch created or resumed in every repo. Default: the branch the
+        /// thread's repos already share, else the checkout's own branch, else
+        /// `stack/<THREAD>`
         #[arg(long)]
         branch: Option<String>,
         /// Ref to branch from when creating. Default: each repo's `ref`, then
@@ -43,6 +47,45 @@ pub enum Command {
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
+    /// Give a thread its own checkout of the stack
+    ///
+    /// Adds a worktree of the stack repo at `<threads_dir>/<THREAD>` on
+    /// `stack/<THREAD>`, from the primary checkout's HEAD. With `--profile`,
+    /// also creates the profile's repo worktrees and seeds them, without
+    /// starting devenv. Prints the new checkout's path.
+    New {
+        /// Thread name. Letters, digits, '.', '_' and '-' only; no leading dot.
+        thread: String,
+        /// Also create this profile's repo worktrees
+        #[arg(long)]
+        profile: Option<String>,
+        /// Branch for the repo worktrees. Default: `stack/<THREAD>`
+        #[arg(long, requires = "profile")]
+        branch: Option<String>,
+        /// Ref the repo branches start from. Default: each repo's `ref`
+        #[arg(long, requires = "profile")]
+        base: Option<String>,
+        /// Print the commands without creating anything
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
+    /// Move threads from the old `threads/<thread>` layout into checkouts
+    ///
+    /// Each thread gets its own checkout of the stack: one that holds only
+    /// that thread keeps it in place, the others move to `threads_dir`.
+    /// Worktrees move with `git worktree move`, so branches, commits, and
+    /// uncommitted changes stay. A canonical clone found outside the primary
+    /// checkout moves into it. Refuses a running thread, a worktree mid-rebase
+    /// or with submodules, and any target that already exists.
+    Migrate {
+        /// The thread that stays in a checkout holding several (or that
+        /// becomes the primary checkout's thread)
+        #[arg(long)]
+        keep: Option<String>,
+        /// Print every move and command without changing anything
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
     /// Stop a thread's stack, keeping its worktrees
     ///
     /// Stops the devenv process manager for one thread. Worktrees, branches,
@@ -50,28 +93,35 @@ pub enum Command {
     Down {
         /// Profile declared in pot.toml
         profile: String,
-        /// Thread to stop. Default: the thread containing the current
-        /// directory, else the profile name
+        /// Thread to stop. Default: the thread of the checkout pot runs in
         #[arg(long)]
         thread: Option<String>,
     },
     /// Show one row per repo of a thread
     ///
-    /// With no argument, reports the thread containing the current directory,
-    /// or every thread when run from the stack root. Each row names its thread.
+    /// With no argument, reports the thread of the checkout pot runs in, or
+    /// every thread from a primary checkout that holds none. Each row names
+    /// its thread.
     Status {
-        /// Thread to report. Default: the thread containing the current
-        /// directory, else all threads
+        /// Thread to report. Default: the current checkout's thread, else all
+        /// threads
+        #[arg(conflicts_with = "all")]
         thread: Option<String>,
+        /// Report every thread
+        #[arg(long)]
+        all: bool,
         /// Emit one JSON array. Each row includes `thread`
         #[arg(long)]
         json: bool,
     },
-    /// Remove a thread's worktrees, branches, and project directory
+    /// Remove a thread's worktrees, branches, and checkout
     ///
-    /// Refuses dirty worktrees and branches with commits not on the default
-    /// branch until `--force` is set. Refuses while the thread's stack is
-    /// running; run `pot down` first.
+    /// A thread root goes entirely: repo worktrees and branches, then the
+    /// checkout and its stack branch (kept when not merged). The primary
+    /// checkout's thread switches the canonical clones back to their refs.
+    /// Refuses dirty worktrees and branches with commits not on the ref until
+    /// `--force` is set. Refuses while the thread's stack is running; run
+    /// `pot down` first.
     Clean {
         /// Thread to remove
         thread: String,
@@ -118,8 +168,9 @@ pub enum Command {
     ///
     /// Fetches each selected repo's `ref` and fast-forwards the canonical
     /// clone to `origin/<ref>`, then rebases every thread worktree that lists a
-    /// selected repo onto it. Refuses dirty or mid-rebase worktrees, a dirty
-    /// canonical clone, a clone on another branch, and a local ref with
+    /// selected repo onto it. A clone on a thread branch moves its `ref`
+    /// without a checkout. Refuses dirty or mid-rebase worktrees, a dirty
+    /// canonical clone on its `ref`, a detached clone, and a local ref with
     /// commits not on its origin.
     Pull {
         /// Profile declared in pot.toml. Default: open the picker
@@ -134,7 +185,7 @@ pub enum Command {
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
-    /// List profiles and threads
+    /// List profiles and threads, with each thread's checkout
     Ls,
     /// Run the bundled git-twig: `pot __twig new …` is `git twig new …`
     ///

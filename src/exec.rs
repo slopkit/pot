@@ -42,6 +42,17 @@ impl Cmd {
         let (program, args) = self.argv.split_first().context("empty command line")?;
         let mut command = Command::new(program);
         command.args(args);
+        // `git -C <dir>` searches upward when `<dir>` has no repository of its
+        // own. Canonical clones and thread worktrees live inside the stack
+        // repo's work tree, so a missing or broken one would silently answer
+        // as the stack repo. The ceiling keeps git to the directory pot names.
+        if let [flag, dir, ..] = args {
+            if flag == "-C" {
+                if let Some(parent) = Path::new(dir).parent() {
+                    command.env("GIT_CEILING_DIRECTORIES", parent);
+                }
+            }
+        }
         for (key, value) in &self.env {
             command.env(key, value);
         }

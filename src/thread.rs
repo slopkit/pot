@@ -1,21 +1,19 @@
-//! A thread's state, derived from the directories on disk and git.
+//! A thread's state, derived from its checkout and git.
 //!
-//! There is no worktree state file: a thread is the directories under
-//! `threads/`, and each repo's branch, dirtiness and divergence come from
-//! the canonical clone's worktree list and the worktree itself. The profile marker under `.pot` is only there to find the
-//! profile for a running per-thread devenv project. `status` prints these
-//! rows; `clean` decides from them.
-
-use std::fs;
-use std::path::Component;
+//! There is no worktree state file: a thread is one checkout of the stack
+//! (see [`crate::layout`]), and each repo's branch, dirtiness and divergence
+//! come from the canonical clone's worktree list and the worktree itself. The
+//! profile marker under `.pot` only records which profile `pot up` started.
+//! `status` prints these rows; `clean` decides from them.
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
 use crate::clone;
-use crate::config::{is_plain_name, ConfigError, Manifest};
+use crate::config::Manifest;
 use crate::exec::{self, Cmd, Runner};
 use crate::git;
+use crate::layout::{Layout, Root};
 use crate::progress::Progress;
 
 /// One repo's state inside a thread.
@@ -32,86 +30,57 @@ pub struct Row {
     pub dirty: bool,
 }
 
-/// The thread the working directory belongs to, if any.
-///
-/// A directory under `<root>/threads/<thread>/...` or
-/// `<root>/.pot/threads/<thread>/...` selects that thread. This lets
-/// `pot status` and `pot down` act on the thread the user is standing in
-/// without an argument.
-pub fn current(m: &Manifest) -> Option<String> {
-    let cwd = fs::canonicalize(std::env::current_dir().ok()?).ok()?;
-    for base in [m.root.join("threads"), m.root.join(".pot/threads")] {
-        let Ok(rest) = cwd.strip_prefix(base) else {
-            continue;
-        };
-        let Some(Component::Normal(name)) = rest.components().next() else {
-            continue;
-        };
-        let name = name.to_string_lossy().into_owned();
-        if is_plain_name(&name) {
-            return Some(name);
-        }
-    }
-    None
+/// The manifest a thread root carries, with the canonical clones pointed at
+/// the primary checkout. Each thread reads its own `pot.toml` and profiles,
+/// because they live on the thread's branch.
+pub fn manifest(layout: &Layout, root: &Root) -> Result<Manifest> {
+    Ok(Manifest::load(&root.path)?.with_primary(&layout.primary))
 }
 
-/// The requested thread, or every directory under `threads/`, sorted.
-pub fn names(m: &Manifest, thread: Option<&str>) -> Result<Vec<String>> {
-    match thread {
-        Some(name) => {
-            if !is_plain_name(name) {
-                return Err(ConfigError::InvalidThread {
-                    name: name.to_string(),
-                }
-                .into());
-            }
-            let dir = m.root.join("threads").join(name);
-            if !dir.is_dir() {
-                return Err(ConfigError::UnknownThread {
-                    name: name.to_string(),
-                }
-                .into());
-            }
-            Ok(vec![name.to_string()])
-        }
+/// The threads a command acts on when it takes an optional name: the named
+/// one, else the thread of the current checkout, else (from a primary
+/// checkout without a thread) every thread.
+pub fn select<'a>(layout: &'a Layout, name: Option<&str>, all: bool) -> Result<Vec<&'a Root>> {
+    if all {
+        return Ok(layout.threads());
+    }
+    match name {
+        Some(name) => Ok(vec![layout.thread(name)?]),
         None => {
-            let mut names = Vec::new();
-            let dir = m.root.join("threads");
-            if dir.is_dir() {
-                for entry in fs::read_dir(&dir)? {
-                    let entry = entry?;
-                    if entry.file_type()?.is_dir() {
-                        names.push(entry.file_name().to_string_lossy().into_owned());
-                    }
-                }
+            let current = layout.current();
+            if current.has_thread() {
+                Ok(vec![current])
+            } else {
+                Ok(layout.threads())
             }
-            names.sort();
-            Ok(names)
         }
     }
 }
 
 /// One row per manifest repo that has a directory in the thread.
 ///
+/// In the primary checkout the directory is the canonical clone itself, which
+/// git lists as the main worktree.
+///
 /// A directory that the repo's canonical clone does not list as a worktree
 /// gets no row; `clean` reports it as a stray. Ahead and behind are measured
 /// against the repo's ref in the canonical clone (see the glossary).
 pub fn rows(
     m: &Manifest,
-    thread: &str,
+    root: &Root,
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<Vec<Row>> {
     let git_bin = exec::git_bin();
-    let thread_dir = m.root.join("threads").join(thread);
+    let thread = root.name.as_str();
     let mut rows = Vec::new();
 
     for (repo, entry) in &m.repos {
-        let path = thread_dir.join(repo);
+        let path = root.path.join(&entry.clone_rel);
         if !path.is_dir() {
             continue;
         }
-        let path = fs::canonicalize(&path).unwrap_or(path);
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
 
         if !clone::is_git_checkout(&entry.clone) {
             bail!(
@@ -171,23 +140,22 @@ pub fn rows(
     Ok(rows)
 }
 
-/// Refuse to work on a thread whose per-thread devenv process manager is still
-/// running. `devenv processes list` exits 0 only while a manager answers.
+/// Refuse to work on a thread whose devenv process manager is still running.
+/// `devenv processes list` exits 0 only while a manager answers.
 ///
-/// The check is read-only and shared by `clean` and `pull`, so the two cannot
-/// drift on the skip rules: a thread with no profile marker, a marker naming a
-/// profile the manifest no longer declares, and a host without devenv all pass.
+/// The check is read-only and shared by `clean`, `pull` and `migrate`, so they
+/// cannot drift on the skip rules: no profile marker, a marker naming a profile
+/// the manifest no longer declares, and a host without devenv all pass.
 /// `action` names the command in the hint: "before cleaning", "before pulling".
 pub fn ensure_not_running(
     m: &Manifest,
     thread: &str,
+    project_dir: &std::path::Path,
     action: &str,
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
-    let project_dir = m.root.join(".pot/threads").join(thread);
-    let marker = project_dir.join("profile");
-    let Ok(profile) = fs::read_to_string(&marker) else {
+    let Ok(profile) = std::fs::read_to_string(project_dir.join("profile")) else {
         return Ok(());
     };
     let profile = profile.trim();
@@ -208,7 +176,7 @@ pub fn ensure_not_running(
         "processes".to_string(),
         "list".to_string(),
     ])
-    .with_cwd(project_dir);
+    .with_cwd(project_dir.to_path_buf());
     if let Ok(output) = runner.run(&cmd) {
         if output.success() {
             bail!(

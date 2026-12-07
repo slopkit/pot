@@ -46,8 +46,15 @@ fn clean_removes_every_worktree_and_branch_then_the_thread_directory() {
             "{repo} kept the branch"
         );
     }
-    assert!(!stack.root().join("threads/chat").exists());
-    assert!(!stack.root().join(".pot/threads/chat").exists());
+    assert!(
+        !stack.thread_root("chat").exists(),
+        "the checkout is still there"
+    );
+    assert_eq!(
+        stack.git(stack.root(), &["branch", "--list", "stack/chat"]),
+        "",
+        "the merged stack branch was kept"
+    );
 }
 
 #[test]
@@ -100,7 +107,7 @@ fn force_removes_a_dirty_thread() {
         .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
-    assert!(!stack.root().join("threads/chat").exists());
+    assert!(!stack.thread_root("chat").exists());
     assert!(!has_branch(&stack, "rig", "stack/chat"));
 }
 
@@ -126,9 +133,15 @@ fn dry_run_prints_the_commands_and_removes_nothing() {
         vec![
             format!("git -C {clone} worktree remove --force {path}"),
             format!("git -C {clone} branch -D -- stack/chat"),
-            format!("rm -rf {}", stack.root().join("threads/chat").display()),
+            format!(
+                "git -C {} worktree remove --force {}",
+                stack.root().display(),
+                stack.thread_root("chat").display()
+            ),
+            format!("git -C {} branch -D -- stack/chat", stack.root().display()),
         ]
     );
+    assert!(stack.thread_root("chat").is_dir());
     assert!(stack.worktree("chat", "rig").is_dir());
     assert!(has_branch(&stack, "rig", "stack/chat"));
 }
@@ -208,7 +221,11 @@ fn a_detached_worktree_is_removed_by_path_without_deleting_a_branch() {
         .pot(&["clean", "chat", "--dry-run"])
         .output()
         .expect("run pot");
-    assert!(!stdout(&dry).contains("branch -D"), "{}", stdout(&dry));
+    assert!(
+        !stdout(&dry).contains("repos/rig branch -D"),
+        "{}",
+        stdout(&dry)
+    );
 
     let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
 
@@ -252,7 +269,7 @@ fn a_directory_that_is_not_a_worktree_blocks_clean() {
     assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
     let err = stderr(&out);
     assert!(
-        err.contains("not worktrees of their repo: old-repo"),
+        err.contains("not worktrees of their repo: repos/old-repo"),
         "{err}"
     );
     assert!(stack.worktree("chat", "rig").is_dir());
@@ -307,4 +324,82 @@ fn a_thread_name_that_is_a_path_is_refused() {
 
     assert_eq!(out.status.code(), Some(2), "stderr:\n{}", stderr(&out));
     assert!(stack.root().join("escape").exists());
+}
+
+#[test]
+fn changed_stack_files_in_the_checkout_block_clean() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    std::fs::write(
+        stack.thread_root("chat").join("profiles/chat/devenv.nix"),
+        "{ }\n",
+    )
+    .expect("edit");
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("dirty worktrees: the stack files"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(stack.thread_root("chat").is_dir());
+}
+
+#[test]
+fn an_unmerged_stack_branch_is_kept_with_a_note() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    stack.commit(
+        &stack.thread_root("chat"),
+        "profiles/note.txt",
+        "n\n",
+        "profile work",
+    );
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(!stack.thread_root("chat").exists());
+    assert!(
+        stderr(&out).contains("stack branch stack/chat has commits not on main; kept"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(
+        stack.git(stack.root(), &["branch", "--list", "stack/chat"]),
+        "stack/chat"
+    );
+}
+
+#[test]
+fn the_primary_thread_returns_the_clones_to_their_ref() {
+    let stack = Stack::real();
+    for repo in ["rig", "ui"] {
+        stack.git(
+            &stack.clone_dir(repo),
+            &["switch", "-q", "-c", "stack/stack"],
+        );
+    }
+    stack.primary_project("chat");
+
+    let out = stack.pot(&["clean", "stack"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    for repo in ["rig", "ui"] {
+        assert_eq!(
+            stack.git(
+                &stack.clone_dir(repo),
+                &["rev-parse", "--abbrev-ref", "HEAD"]
+            ),
+            "main"
+        );
+        assert!(!has_branch(&stack, repo, "stack/stack"));
+    }
+    assert!(
+        stack.clone_dir("rig").join("README").is_file(),
+        "a clone went away"
+    );
+    assert!(!stack.root().join(".pot/profile").exists());
 }

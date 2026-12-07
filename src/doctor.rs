@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::clone::is_git_checkout;
 use crate::config::Manifest;
 use crate::exec::{self, Cmd, Runner};
+use crate::layout::Layout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,7 +49,7 @@ impl Check {
 
 /// Run every check, print the report, and return an error when something
 /// required is missing.
-pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
+pub fn doctor(m: &Manifest, layout: &Layout, json: bool, runner: &dyn Runner) -> Result<()> {
     let mut checks = Vec::new();
 
     checks.push(Check::ok(
@@ -172,6 +173,54 @@ pub fn doctor(m: &Manifest, json: bool, runner: &dyn Runner) -> Result<()> {
                 ),
             ));
         }
+    }
+
+    checks.push(if layout.stack_repo {
+        Check::ok(
+            "stack repo",
+            format!(
+                "primary checkout {}, {} thread root(s)",
+                layout.primary.display(),
+                layout.roots.len() - 1
+            ),
+        )
+    } else {
+        Check {
+            name: "stack repo".to_string(),
+            status: Status::Warn,
+            detail: format!(
+                "{} is not a git repo, so it holds one thread at most; commit pot.toml and profiles/ (ignoring repos/ and .pot/) to give threads their own checkouts",
+                layout.primary.display()
+            ),
+        }
+    });
+    let threads_dir = crate::config::normalize(&m.threads_dir());
+    checks.push(if threads_dir.starts_with(&layout.primary) {
+        Check::fail(
+            "threads_dir",
+            format!(
+                "{} is inside the primary checkout; set [stack].threads_dir to a directory outside it",
+                threads_dir.display()
+            ),
+        )
+    } else {
+        Check::ok("threads_dir", threads_dir.display().to_string())
+    });
+    let legacy = layout.legacy();
+    if !legacy.is_empty() {
+        checks.push(Check {
+            name: "layout".to_string(),
+            status: Status::Warn,
+            detail: format!(
+                "{} thread(s) in the old threads/<thread> layout ({}); run `pot migrate --dry-run`, then `pot migrate`",
+                legacy.len(),
+                legacy
+                    .iter()
+                    .map(|thread| thread.dir().display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        });
     }
 
     let leftover = m.root.join(".pot/worktrunk.toml");

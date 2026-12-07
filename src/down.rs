@@ -3,30 +3,50 @@
 use anyhow::Result;
 
 use crate::argv;
-use crate::config::Manifest;
+use crate::config::{is_plain_name, ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
-use crate::plan;
+use crate::layout::Layout;
 use crate::progress::Progress;
 use crate::thread;
 
-/// Run `devenv down` in the thread's project directory.
+/// Run `devenv down` in the thread's project directory: the named thread, else
+/// the thread of the checkout pot runs in.
 pub fn down(
     m: &Manifest,
+    layout: &Layout,
     profile: &str,
     thread: Option<&str>,
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
-    // Running `pot down` from inside a worktree stops that thread. Otherwise
-    // the profile name is the default thread, matching `pot up`.
-    let current = thread::current(m);
-    let plan = plan::thread_plan(m, profile, thread.or(current.as_deref()), None, None)?;
+    let root = match thread {
+        Some(name) => {
+            if !is_plain_name(name) {
+                return Err(ConfigError::InvalidThread {
+                    name: name.to_string(),
+                }
+                .into());
+            }
+            layout.thread(name)?.clone()
+        }
+        None => layout.current().clone(),
+    };
+    let thread_m = if root.path == m.root {
+        m.clone()
+    } else {
+        thread::manifest(layout, &root)?
+    };
+    let resolved = thread_m.profile(profile)?;
+    let plan = Plan {
+        thread: root.name.clone(),
+        project_dir: root.project_dir(),
+    };
     let devenv = exec::devenv_bin();
     let cmd =
-        Cmd::new(argv::down_argv(&devenv, &plan.devenv_dir)).with_cwd(plan.project_dir.clone());
+        Cmd::new(argv::down_argv(&devenv, &resolved.devenv_dir)).with_cwd(plan.project_dir.clone());
 
     exec::require_devenv()?;
-    if !plan.project_dir.is_dir() {
+    if !plan.project_dir.join("profile").is_file() {
         anyhow::bail!(
             "thread '{}' has no devenv project at {}; start it with `pot up {profile} --thread {}`",
             plan.thread,
@@ -63,4 +83,9 @@ pub fn down(
     }
     progress.info(format!("thread {}: stopped; worktrees remain", plan.thread));
     Ok(())
+}
+
+struct Plan {
+    thread: String,
+    project_dir: std::path::PathBuf,
 }

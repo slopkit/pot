@@ -1,9 +1,10 @@
-//! `pot clean`: remove a thread's worktrees and branches, then its directory.
+//! `pot clean`: remove a thread's worktrees and branches, then its checkout.
 //!
 //! The thread's state is derived exactly as `status` derives it, so a thread
 //! that cannot be inspected cannot be removed either.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 
@@ -11,19 +12,25 @@ use crate::clone;
 use crate::config::{is_plain_name, ConfigError, Manifest};
 use crate::exec::{self, Cmd, Runner};
 use crate::git;
+use crate::layout::{Layout, Root};
 use crate::progress::Progress;
 use crate::thread;
 
-/// Remove every worktree of the thread, then `threads/<thread>`.
+/// Remove the thread: in a thread root, every repo worktree and branch, then
+/// the checkout itself and its stack branch; in the primary checkout, switch
+/// every canonical clone back to its ref and delete the thread branch.
 ///
-/// Dirty worktrees are refused unless `force` is set: nothing is removed and
-/// the message names every dirty repo. Directories that are not a registered
-/// worktree are refused too, because pot cannot check them for local changes.
-/// A registered worktree whose directory is already gone is pruned; its branch
+/// Dirty worktrees, commits not on the repo's ref, and directories that are
+/// not a registered worktree are refused unless `force` is set: nothing is
+/// removed and the message names every repo. A thread root's own stack files
+/// count as a worktree too. Its stack branch is deleted only when the stack's
+/// default branch already has its work, and kept with a note otherwise. A
+/// registered worktree whose directory is already gone is pruned; its branch
 /// is kept, because pot cannot inspect it. With `dry_run`, print the commands
-/// and the directory that would be deleted, and change nothing.
+/// and change nothing.
 pub fn clean(
     m: &Manifest,
+    layout: &Layout,
     thread: &str,
     dry_run: bool,
     force: bool,
@@ -36,20 +43,38 @@ pub fn clean(
         }
         .into());
     }
-    thread::names(m, Some(thread))?;
+    let root = layout.thread(thread)?.clone();
+    let m = if root.path == m.root {
+        m.clone()
+    } else {
+        thread::manifest(layout, &root)?
+    };
+    let m = &m;
     exec::require_git()?;
-    thread::ensure_not_running(m, thread, "cleaning", progress, runner)?;
+    thread::ensure_not_running(m, thread, &root.project_dir(), "cleaning", progress, runner)?;
 
-    let thread_dir = m.root.join("threads").join(thread);
-    let project_dir = m.root.join(".pot/threads").join(thread);
     progress.info(format!("thread {thread}: checking worktree state"));
-    let rows = thread::rows(m, thread, progress, runner)?;
+    let rows = thread::rows(m, &root, progress, runner)?;
+    let git_bin = exec::git_bin();
 
-    let dirty: Vec<&str> = rows
+    let mut dirty: Vec<&str> = rows
         .iter()
         .filter(|row| row.dirty)
         .map(|row| row.repo.as_str())
         .collect();
+    let excludes = own_paths(m);
+    let stack_dirty = !root.primary
+        && git::stack_changes(runner, &git_bin, &root.path, &excludes)
+            .with_context(|| {
+                format!(
+                    "cannot read the stack files' state in {}",
+                    root.path.display()
+                )
+            })?
+            .dirty();
+    if stack_dirty {
+        dirty.push("the stack files");
+    }
     if !dirty.is_empty() && !force {
         bail!(
             "thread '{thread}' has dirty worktrees: {}; nothing removed (use --force)",
@@ -72,7 +97,11 @@ pub fn clean(
         );
     }
 
-    let strays = stray_directories(&thread_dir, &rows)?;
+    let strays = if root.primary {
+        Vec::new()
+    } else {
+        stray_directories(m, &root, &rows)
+    };
     if !strays.is_empty() && !force {
         bail!(
             "thread '{thread}' has directories that are not worktrees of their repo: {}; nothing removed (use --force)",
@@ -80,56 +109,96 @@ pub fn clean(
         );
     }
 
-    let git_bin = exec::git_bin();
-    let mut commands: Vec<(&str, String, Cmd)> = Vec::new();
+    let mut commands: Vec<(String, String, Cmd)> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for row in &rows {
         let Some(repo) = m.repos.get(&row.repo) else {
             continue;
         };
-        let path = std::path::Path::new(&row.path);
-        commands.push((
-            row.repo.as_str(),
-            format!("removing worktree {}", row.path),
-            Cmd::new(git::worktree_remove_argv(&git_bin, &repo.clone, path)),
-        ));
+        let path = Path::new(&row.path);
+        if root.primary {
+            // The canonical clone stays; it returns to its ref.
+            if row.branch == "-" || row.branch == repo.base_ref {
+                continue;
+            }
+            commands.push((
+                row.repo.clone(),
+                format!("switching back to {}", repo.base_ref),
+                Cmd::new(git::switch_argv(
+                    &git_bin,
+                    &repo.clone,
+                    &repo.base_ref,
+                    None,
+                )),
+            ));
+        } else {
+            commands.push((
+                row.repo.clone(),
+                format!("removing worktree {}", row.path),
+                Cmd::new(git::worktree_remove_argv(&git_bin, &repo.clone, path)),
+            ));
+        }
         // A detached worktree has no branch to delete.
         if row.branch != "-" {
             commands.push((
-                row.repo.as_str(),
+                row.repo.clone(),
                 format!("deleting branch {}", row.branch),
                 Cmd::new(git::branch_delete_argv(&git_bin, &repo.clone, &row.branch)),
             ));
         }
     }
-    for (name, repo) in &m.repos {
-        let path = thread_dir.join(name);
-        if path.exists() || !clone::is_git_checkout(&repo.clone) {
-            continue;
+    if !root.primary {
+        for (name, repo) in &m.repos {
+            let path = root.path.join(&repo.clone_rel);
+            if path.exists() || !clone::is_git_checkout(&repo.clone) {
+                continue;
+            }
+            let entries = git::worktrees(runner, &git_bin, &repo.clone)
+                .with_context(|| format!("cannot list the worktrees of repo '{name}'"))?;
+            if entries.iter().any(|entry| entry.path == path) {
+                commands.push((
+                    name.clone(),
+                    format!("pruning the missing worktree {}", path.display()),
+                    Cmd::new(git::worktree_prune_argv(&git_bin, &repo.clone)),
+                ));
+            }
         }
-        let entries = git::worktrees(runner, &git_bin, &repo.clone)
-            .with_context(|| format!("cannot list the worktrees of repo '{name}'"))?;
-        if entries.iter().any(|entry| entry.path == path) {
-            commands.push((
-                name.as_str(),
-                format!("pruning the missing worktree {}", path.display()),
-                Cmd::new(git::worktree_prune_argv(&git_bin, &repo.clone)),
-            ));
+
+        // The checkout itself. `--force` because its `.pot` project and any
+        // ignored files are not the stack's; its own changes were checked.
+        commands.push((
+            "stack".to_string(),
+            format!("removing the checkout {}", root.path.display()),
+            Cmd::new(force_remove_argv(&git_bin, &layout.primary, &root.path)),
+        ));
+        if let Some(branch) = &root.branch {
+            if stack_branch_merged(m, layout, branch, runner)? || force {
+                commands.push((
+                    "stack".to_string(),
+                    format!("deleting branch {branch}"),
+                    Cmd::new(git::branch_delete_argv(&git_bin, &layout.primary, branch)),
+                ));
+            } else {
+                notes.push(format!(
+                    "stack branch {branch} has commits not on {}; kept",
+                    m.stack.default_branch
+                ));
+            }
         }
     }
 
+    let project_files = project_files(&root);
     if dry_run {
         for (_, _, cmd) in &commands {
             println!("{}", cmd.display());
         }
-        println!(
-            "rm -rf {}",
-            exec::shell_quote(&thread_dir.display().to_string())
-        );
-        if project_dir.is_dir() {
-            println!(
-                "rm -rf {}",
-                exec::shell_quote(&project_dir.display().to_string())
-            );
+        if root.primary {
+            for path in &project_files {
+                println!("rm -rf {}", exec::shell_quote(&path.display().to_string()));
+            }
+        }
+        for note in &notes {
+            progress.info(format!("thread {thread}: {note}"));
         }
         return Ok(());
     }
@@ -159,42 +228,117 @@ pub fn clean(
                 summarize(&removed)
             );
         }
-        if !removed.contains(repo) {
-            removed.push(repo);
+        if !removed.contains(&repo.as_str()) {
+            removed.push(repo.as_str());
         }
     }
 
-    fs::remove_dir_all(&thread_dir)
-        .with_context(|| format!("cannot remove {}", thread_dir.display()))?;
-    if project_dir.is_dir() {
-        fs::remove_dir_all(&project_dir)
-            .with_context(|| format!("cannot remove {}", project_dir.display()))?;
+    if root.primary {
+        for path in &project_files {
+            if path.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            }
+            .with_context(|| format!("cannot remove {}", path.display()))?;
+        }
+    } else if root.path.exists() {
+        fs::remove_dir_all(&root.path)
+            .with_context(|| format!("cannot remove {}", root.path.display()))?;
+    }
+    for note in &notes {
+        progress.info(format!("thread {thread}: {note}"));
     }
     progress.info(format!(
         "thread {thread}: removed ({} repo(s))",
-        removed.len()
+        removed.iter().filter(|repo| **repo != "stack").count()
     ));
     Ok(())
 }
 
-/// Subdirectories of the thread that no row covers: a repo dropped from the
-/// manifest, or a directory its canonical clone does not list as a worktree.
-fn stray_directories(thread_dir: &std::path::Path, rows: &[thread::Row]) -> Result<Vec<String>> {
+/// The thread's devenv state in the primary checkout, which `clean` removes
+/// while the checkout itself stays.
+fn project_files(root: &Root) -> Vec<PathBuf> {
+    let project = root.project_dir();
+    ["profile", "devenv.lock", ".devenv"]
+        .iter()
+        .map(|name| project.join(name))
+        .filter(|path| path.exists())
+        .collect()
+}
+
+/// Paths in a thread root that belong to the thread, not to the stack repo:
+/// each repo worktree and the `.pot` project.
+fn own_paths(m: &Manifest) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = m
+        .repos
+        .values()
+        .map(|repo| repo.clone_rel.clone())
+        .collect();
+    paths.push(PathBuf::from(".pot"));
+    paths
+}
+
+/// True when the stack's default branch already has the work of `branch`.
+fn stack_branch_merged(
+    m: &Manifest,
+    layout: &Layout,
+    branch: &str,
+    runner: &dyn Runner,
+) -> Result<bool> {
+    let git_bin = exec::git_bin();
+    let base = git::resolve_base(runner, &git_bin, &layout.primary, &m.stack.default_branch)?;
+    Ok(git::ahead(runner, &git_bin, &layout.primary, &base, branch)? == 0)
+}
+
+/// `git -C <primary> worktree remove --force <root>`
+fn force_remove_argv(git: &str, primary: &Path, root: &Path) -> Vec<String> {
+    git::worktree_remove_argv(git, primary, root)
+}
+
+/// Directories in the thread root's repo folders (`repos/` by default) that
+/// no row covers: a repo dropped from the manifest, or a directory its
+/// canonical clone does not list as a worktree. Removing the checkout would
+/// delete them, so `clean` refuses them without `--force`.
+fn stray_directories(m: &Manifest, root: &Root, rows: &[thread::Row]) -> Vec<String> {
+    let mut parents: Vec<PathBuf> = m
+        .repos
+        .values()
+        .filter_map(|repo| repo.clone_rel.parent().map(Path::to_path_buf))
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .collect();
+    parents.sort();
+    parents.dedup();
+
+    let covered: Vec<PathBuf> = rows
+        .iter()
+        .filter_map(|row| m.repos.get(&row.repo))
+        .map(|repo| root.path.join(&repo.clone_rel))
+        .collect();
     let mut strays = Vec::new();
-    for entry in
-        fs::read_dir(thread_dir).with_context(|| format!("cannot read {}", thread_dir.display()))?
-    {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+    for parent in parents {
+        let Ok(entries) = fs::read_dir(root.path.join(&parent)) else {
             continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            if covered.contains(&entry.path()) {
+                continue;
+            }
+            strays.push(parent.join(entry.file_name()).display().to_string());
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !rows.iter().any(|row| row.repo == name) {
-            strays.push(name);
+    }
+    for (name, repo) in &m.repos {
+        let path = root.path.join(&repo.clone_rel);
+        let shown = repo.clone_rel.display().to_string();
+        if path.is_dir() && !covered.contains(&path) && !strays.contains(&shown) {
+            strays.push(name.clone());
         }
     }
     strays.sort();
-    Ok(strays)
+    strays
 }
 
 fn summarize(repos: &[&str]) -> String {

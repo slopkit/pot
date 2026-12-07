@@ -276,6 +276,7 @@ fn ahead_is_measured_against_the_manifest_ref_not_main() {
     let clone = stack.clone_dir("rig");
     stack.git(&clone, &["branch", "develop", "main"]);
     stack.commit(&clone, "main-only.txt", "m\n", "main only");
+    stack.real_root("chat");
     let path = stack.worktree("chat", "rig");
     std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     stack.git(

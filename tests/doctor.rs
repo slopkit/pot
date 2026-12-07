@@ -151,3 +151,53 @@ fn doctor_warns_about_a_leftover_worktrunk_config() {
     assert!(stdout.contains("warn  worktrunk"), "{stdout}");
     assert!(stdout.contains("worktrunk.toml"), "{stdout}");
 }
+
+#[test]
+fn doctor_warns_that_a_stack_root_outside_git_holds_one_thread() {
+    let stack = Stack::new();
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("warn  stack repo"), "{stdout}");
+    assert!(stdout.contains("not a git repo"), "{stdout}");
+}
+
+#[test]
+fn doctor_reports_the_stack_repo_and_its_thread_roots() {
+    let stack = Stack::real();
+    stack.real_root("chat");
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("ok    stack repo"), "{stdout}");
+    assert!(stdout.contains("1 thread root(s)"), "{stdout}");
+    assert!(stdout.contains("ok    threads_dir"), "{stdout}");
+}
+
+#[test]
+fn doctor_fails_a_threads_dir_inside_the_primary_checkout() {
+    let manifest = helpers::MANIFEST.replace("[stack]\n", "[stack]\nthreads_dir = \"wt\"\n");
+    let stack = Stack::with_manifest(&manifest);
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "doctor: {:?}", out.status);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FAIL  threads_dir"), "{stdout}");
+    assert!(stdout.contains("inside the primary checkout"), "{stdout}");
+}
+
+#[test]
+fn doctor_names_old_layout_threads_and_pot_migrate() {
+    let stack = Stack::new();
+    std::fs::create_dir_all(stack.root().join("threads/dev/rig")).expect("mkdir");
+
+    let out = stack.pot(&["doctor"]).output().expect("run pot");
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("warn  layout"), "{stdout}");
+    assert!(stdout.contains("threads/dev"), "{stdout}");
+    assert!(stdout.contains("pot migrate"), "{stdout}");
+}

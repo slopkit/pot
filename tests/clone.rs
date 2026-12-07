@@ -121,7 +121,10 @@ repos = ["rig"]
     );
     stack.remove_clone("rig");
 
-    let out = stack.pot(&["up", "chat"]).output().expect("run pot");
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
 
     assert!(
         out.status.success(),

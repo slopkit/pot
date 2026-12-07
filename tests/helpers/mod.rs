@@ -132,7 +132,7 @@ case "$sub" in
       prev="$arg"
     done
     case "$path" in
-      */threads/*) fixture "$(basename "$path")" worktree-status "" ;;
+      *.threads/*) fixture "$(basename "$path")" worktree-status "" ;;
       *) fixture "$(basename "$path")" clone-status "" ;;
     esac
     exit 0
@@ -193,6 +193,7 @@ pub struct Call {
 /// status, and copy tests check pot against git itself.
 pub struct Stack {
     dir: TempDir,
+    root: PathBuf,
     pub log: PathBuf,
     pub devenv: PathBuf,
     pub git: PathBuf,
@@ -215,7 +216,7 @@ impl Stack {
     pub fn real_with_manifest(text: &str) -> Stack {
         let mut stack = Stack::build(text, false);
         stack.real = true;
-        let config = stack.root().join("gitconfig");
+        let config = stack.dir.path().join("gitconfig");
         fs::write(
             &config,
             "[user]\n\tname = pot test\n\temail = pot@example.invalid\n\
@@ -230,7 +231,18 @@ impl Stack {
             );
             stack.commit(&path, "README", &format!("{repo}\n"), "init");
         }
+        stack.init_stack_repo();
         stack
+    }
+
+    /// Make the stack root a git repo with pot.toml and profiles committed,
+    /// so it can hold thread roots.
+    fn init_stack_repo(&self) {
+        let root = self.root();
+        fs::write(root.join(".gitignore"), "/repos/\n/.pot/\n").expect("write .gitignore");
+        self.git(root, &["init", "-q", "-b", "main", "."]);
+        self.git(root, &["add", "-A"]);
+        self.git(root, &["commit", "-q", "-m", "stack"]);
     }
 
     pub fn with_manifest(text: &str) -> Stack {
@@ -239,10 +251,12 @@ impl Stack {
 
     fn build(text: &str, fake_clones: bool) -> Stack {
         let dir = tempfile::tempdir().expect("tempdir");
-        fs::write(dir.path().join("pot.toml"), text).expect("write manifest");
-        fs::create_dir_all(dir.path().join(".pot")).expect("create .pot");
+        let root = dir.path().join("stack");
+        fs::create_dir_all(&root).expect("create stack root");
+        fs::write(root.join("pot.toml"), text).expect("write manifest");
+        fs::create_dir_all(root.join(".pot")).expect("create .pot");
         for profile in manifest_profiles(text) {
-            let profile_dir = dir.path().join("profiles").join(&profile);
+            let profile_dir = root.join("profiles").join(&profile);
             fs::create_dir_all(&profile_dir).expect("create profile dir");
             fs::write(profile_dir.join("devenv.yaml"), "inputs: {}\n").expect("write devenv.yaml");
             fs::write(profile_dir.join("devenv.nix"), "{ ... }:\n{\n}\n")
@@ -250,7 +264,7 @@ impl Stack {
         }
         if fake_clones {
             for repo in manifest_repos(text) {
-                fs::create_dir_all(dir.path().join("repos").join(&repo).join(".git"))
+                fs::create_dir_all(root.join("repos").join(&repo).join(".git"))
                     .expect("create fake canonical clone");
             }
         }
@@ -260,6 +274,7 @@ impl Stack {
         let log = dir.path().join("argv.log");
         Stack {
             dir,
+            root,
             log,
             devenv,
             git,
@@ -270,7 +285,7 @@ impl Stack {
 
     /// The private global git config of a real stack.
     fn git_env(&self, cmd: &mut Command) {
-        cmd.env("GIT_CONFIG_GLOBAL", self.root().join("gitconfig"))
+        cmd.env("GIT_CONFIG_GLOBAL", self.dir.path().join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
@@ -309,14 +324,48 @@ impl Stack {
         self.root().join("repos").join(repo)
     }
 
-    /// `threads/<thread>/<repo>`.
-    pub fn worktree(&self, thread: &str, repo: &str) -> PathBuf {
-        self.root().join("threads").join(thread).join(repo)
+    /// The default `threads_dir`: `<stack>.threads` beside the stack root.
+    pub fn threads_dir(&self) -> PathBuf {
+        self.dir.path().join("stack.threads")
     }
 
-    /// Create a real worktree of `repo` at `threads/<thread>/<repo>` on a new
-    /// branch `stack/<thread>`, as `pot up` would.
+    /// The checkout that holds `thread`: `<threads_dir>/<thread>`.
+    pub fn thread_root(&self, thread: &str) -> PathBuf {
+        self.threads_dir().join(thread)
+    }
+
+    /// `<thread root>/repos/<repo>`.
+    pub fn worktree(&self, thread: &str, repo: &str) -> PathBuf {
+        self.thread_root(thread).join("repos").join(repo)
+    }
+
+    /// Add a real stack worktree for `thread` on `stack/<thread>`, as
+    /// `pot new` would, without any repo worktrees.
+    pub fn real_root(&self, thread: &str) -> PathBuf {
+        let path = self.thread_root(thread);
+        if !path.exists() {
+            fs::create_dir_all(self.threads_dir()).expect("create threads dir");
+            self.git(
+                self.root(),
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &format!("stack/{thread}"),
+                    &path.display().to_string(),
+                    "HEAD",
+                ],
+            );
+        }
+        path
+    }
+
+    /// A real thread root for `thread` plus a worktree of each repo at
+    /// `<root>/repos/<repo>` on a new branch `stack/<thread>`, as `pot up`
+    /// would.
     pub fn real_thread(&self, thread: &str, repos: &[&str]) {
+        self.real_root(thread);
         for repo in repos {
             let path = self.worktree(thread, repo);
             fs::create_dir_all(path.parent().expect("parent")).expect("create thread dir");
@@ -342,45 +391,85 @@ impl Stack {
     }
 
     pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The temp directory around the stack root and its threads.
+    pub fn base(&self) -> &Path {
         self.dir.path()
     }
 
-    /// A file inside the root, for fixtures.
+    /// A file beside the stack root, for fixtures.
     pub fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.root().join(name);
+        let path = self.dir.path().join(name);
         fs::write(&path, contents).expect("write fixture");
         path
     }
 
-    /// Create the per-thread devenv project and its profile marker.
+    /// Write the thread's profile marker, `<thread root>/.pot/profile`.
     pub fn project(&self, thread: &str, profile: &str) {
-        let dir = self.root().join(".pot/threads").join(thread);
+        let dir = self.thread_root(thread).join(".pot");
         fs::create_dir_all(&dir).expect("create project dir");
         fs::write(dir.join("profile"), format!("{profile}\n")).expect("write profile marker");
     }
 
-    /// Create `threads/<thread>/<repo>` for each repo, with a `.git` marker so
-    /// the worktree checks in `pull` see a checkout.
+    /// Write the primary checkout's profile marker, so it holds a thread.
+    pub fn primary_project(&self, profile: &str) {
+        let dir = self.root().join(".pot");
+        fs::create_dir_all(&dir).expect("create project dir");
+        fs::write(dir.join("profile"), format!("{profile}\n")).expect("write profile marker");
+    }
+
+    /// A fake thread root: the stack worktree registered on disk the way git
+    /// records it (`.git/worktrees/<thread>`), with the stack's pot.toml and
+    /// profiles, and `repos/<repo>/.git` for each repo so the worktree checks
+    /// in `pull` see a checkout.
     pub fn thread(&self, thread: &str, repos: &[&str]) {
+        let root = self.fake_root(thread);
         for repo in repos {
-            fs::create_dir_all(
-                self.root()
-                    .join("threads")
-                    .join(thread)
-                    .join(repo)
-                    .join(".git"),
-            )
-            .expect("create thread dir");
+            fs::create_dir_all(root.join("repos").join(repo).join(".git"))
+                .expect("create thread dir");
         }
     }
 
-    /// Create plain `threads/<thread>/<repo>` directories with no `.git`, to
-    /// model a stray directory that is not a worktree.
+    /// A fake thread root with plain `repos/<repo>` directories and no `.git`,
+    /// to model a stray directory that is not a worktree.
     pub fn bare_thread_dir(&self, thread: &str, repos: &[&str]) {
+        let root = self.fake_root(thread);
         for repo in repos {
-            fs::create_dir_all(self.root().join("threads").join(thread).join(repo))
-                .expect("create bare thread dir");
+            fs::create_dir_all(root.join("repos").join(repo)).expect("create bare thread dir");
         }
+    }
+
+    fn fake_root(&self, thread: &str) -> PathBuf {
+        let stack = self.root();
+        let git_dir = stack.join(".git");
+        if !git_dir.exists() {
+            fs::create_dir_all(git_dir.join("worktrees")).expect("create stack .git");
+            fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        }
+        let root = self.thread_root(thread);
+        let admin = git_dir.join("worktrees").join(thread);
+        if !admin.exists() {
+            fs::create_dir_all(&admin).expect("create worktree admin dir");
+            fs::create_dir_all(&root).expect("create thread root");
+            fs::write(
+                admin.join("gitdir"),
+                format!("{}\n", root.join(".git").display()),
+            )
+            .expect("write gitdir");
+            fs::write(admin.join("commondir"), "../..\n").expect("write commondir");
+            fs::write(
+                admin.join("HEAD"),
+                format!("ref: refs/heads/stack/{thread}\n"),
+            )
+            .expect("write HEAD");
+            fs::write(root.join(".git"), format!("gitdir: {}\n", admin.display()))
+                .expect("write .git file");
+            copy_tree(&stack.join("pot.toml"), &root.join("pot.toml"));
+            copy_tree(&stack.join("profiles"), &root.join("profiles"));
+        }
+        root
     }
 
     /// Write per-repo git fixtures and return the directory to pass as
@@ -389,7 +478,7 @@ impl Stack {
     /// `merge-exit`, `checkout-exit`, `rebase-exit`, and
     /// `rebase-leaves-state`.
     pub fn git_fixtures(&self, files: &[(&str, &str, &str)]) -> PathBuf {
-        let dir = self.root().join("git");
+        let dir = self.dir.path().join("git");
         fs::create_dir_all(&dir).expect("create git fixture dir");
         for (repo, name, contents) in files {
             fs::write(dir.join(format!("{repo}.{name}")), contents).expect("write git fixture");
@@ -483,4 +572,16 @@ fn write_script(dir: &Path, name: &str) -> PathBuf {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
     path
+}
+
+/// Copy a file or a directory tree.
+pub fn copy_tree(from: &Path, to: &Path) {
+    if from.is_dir() {
+        fs::create_dir_all(to).expect("create dir");
+        for entry in fs::read_dir(from).expect("read dir").flatten() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()));
+        }
+    } else if from.is_file() {
+        fs::copy(from, to).expect("copy file");
+    }
 }
