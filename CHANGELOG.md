@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-08
 
 ### Changed
 
@@ -218,6 +218,7 @@ The released artifact is now self-contained apart from `git` and Nix.
 - `pot status` no longer loses the thread name in JSON output.
 - Manifest parse errors exit 2 with the file name.
 
+[0.6.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.5.0...pot-v0.6.0
 [0.5.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.4.0...pot-v0.5.0
 [0.4.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.3.1...pot-v0.4.0
 [0.3.1]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.2.0...pot-v0.3.1

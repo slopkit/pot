@@ -178,7 +178,7 @@ From a checkout, with Nix installed:
 $ nix build .#pot              # pot only; uses devenv from PATH
 $ nix build .#cram             # the release bundle: pot + devenv
 $ ./result/bin/pot --version
-pot 0.5.0
+pot 0.6.0
 ```
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
