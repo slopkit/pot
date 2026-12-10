@@ -244,7 +244,42 @@ fn canonical_clones_resolve_to_the_primary_checkout() {
 
     assert_eq!(plan.worktrees[0].clone, Path::new("/primary/clones/rig"));
     assert_eq!(plan.worktrees[1].clone, Path::new("/primary/repos/ui"));
-    assert_eq!(m.threads_dir(), Path::new("/primary.threads"));
+}
+
+#[test]
+fn threads_dir_defaults_to_the_xdg_data_dir() {
+    use pot::config::default_threads_dir;
+    use std::ffi::OsStr;
+    let primary = Path::new("/home/me/stack");
+
+    assert_eq!(
+        default_threads_dir(
+            primary,
+            Some(OsStr::new("/data")),
+            Some(OsStr::new("/home/me"))
+        ),
+        Path::new("/data/slopkit/pot/stack"),
+        "XDG_DATA_HOME wins"
+    );
+    assert_eq!(
+        default_threads_dir(primary, None, Some(OsStr::new("/home/me"))),
+        Path::new("/home/me/.local/share/slopkit/pot/stack"),
+        "unset XDG_DATA_HOME means ~/.local/share"
+    );
+    assert_eq!(
+        default_threads_dir(
+            primary,
+            Some(OsStr::new("rel/data")),
+            Some(OsStr::new("/home/me"))
+        ),
+        Path::new("/home/me/.local/share/slopkit/pot/stack"),
+        "a relative XDG_DATA_HOME is ignored"
+    );
+    assert_eq!(
+        default_threads_dir(primary, Some(OsStr::new("")), None),
+        Path::new("/home/me/stack.threads"),
+        "no data directory falls back beside the stack"
+    );
 }
 
 #[test]

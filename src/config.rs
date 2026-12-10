@@ -286,19 +286,15 @@ impl Manifest {
     }
 
     /// Where `pot new` creates thread roots: `[stack].threads_dir` against the
-    /// primary checkout, else `<primary>.threads` beside it.
+    /// primary checkout, else [`default_threads_dir`] from this environment.
     pub fn threads_dir(&self) -> PathBuf {
         match &self.stack.threads_dir {
             Some(dir) => normalize(&self.primary.join(dir)),
-            None => {
-                let name = self
-                    .primary
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "stack".to_string());
-                let parent = self.primary.parent().unwrap_or(&self.primary);
-                parent.join(format!("{name}.threads"))
-            }
+            None => default_threads_dir(
+                &self.primary,
+                std::env::var_os("XDG_DATA_HOME").as_deref(),
+                std::env::var_os("HOME").as_deref(),
+            ),
         }
     }
 
@@ -410,6 +406,35 @@ fn is_relative_path(text: &str) -> bool {
 
 /// Resolve `.` and `..` without touching the filesystem, so a directory that
 /// does not exist yet still compares with the paths around it.
+/// The `threads_dir` of a stack whose manifest sets none:
+/// `<data>/slopkit/pot/<stack>`, where `<data>` is `$XDG_DATA_HOME`, else
+/// `$HOME/.local/share`, and `<stack>` is the primary checkout's directory
+/// name. A relative `$XDG_DATA_HOME` is ignored, as the XDG Base Directory
+/// spec requires. With no usable data directory, `<stack>.threads` beside the
+/// primary checkout.
+pub fn default_threads_dir(
+    primary: &Path,
+    xdg_data_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    let name = primary
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "stack".to_string());
+    let absolute = |value: Option<&std::ffi::OsStr>| {
+        value.map(PathBuf::from).filter(|path| path.is_absolute())
+    };
+    let data =
+        absolute(xdg_data_home).or_else(|| absolute(home).map(|home| home.join(".local/share")));
+    match data {
+        Some(data) => normalize(&data.join("slopkit/pot").join(name)),
+        None => {
+            let parent = primary.parent().unwrap_or(primary);
+            parent.join(format!("{name}.threads"))
+        }
+    }
+}
+
 pub fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {

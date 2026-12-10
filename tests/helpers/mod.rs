@@ -132,7 +132,7 @@ case "$sub" in
       prev="$arg"
     done
     case "$path" in
-      *.threads/*) fixture "$(basename "$path")" worktree-status "" ;;
+      */slopkit/pot/*) fixture "$(basename "$path")" worktree-status "" ;;
       *) fixture "$(basename "$path")" clone-status "" ;;
     esac
     exit 0
@@ -324,9 +324,14 @@ impl Stack {
         self.root().join("repos").join(repo)
     }
 
-    /// The default `threads_dir`: `<stack>.threads` beside the stack root.
+    /// This stack's private `$XDG_DATA_HOME`.
+    pub fn data_home(&self) -> PathBuf {
+        self.dir.path().join("data")
+    }
+
+    /// The default `threads_dir`: `$XDG_DATA_HOME/slopkit/pot/<stack>`.
     pub fn threads_dir(&self) -> PathBuf {
-        self.dir.path().join("stack.threads")
+        self.data_home().join("slopkit/pot/stack")
     }
 
     /// The checkout that holds `thread`: `<threads_dir>/<thread>`.
@@ -495,6 +500,7 @@ impl Stack {
             .env("POT_GIT", &self.git)
             .env("POT_TWIG", &self.twig)
             .env("ARGV_LOG", &self.log)
+            .env("XDG_DATA_HOME", self.data_home())
             .env_remove("POT_ROOT")
             .env_remove("POT_QUIET")
             .env_remove("POT_NO_TUI")

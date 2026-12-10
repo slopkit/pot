@@ -113,9 +113,11 @@ copy_exclude = ["target/"]    # optional: gitignore patterns never copied
 ```
 
 - `clone` defaults to `repos/<name>`, always read in the primary checkout.
-- `threads_dir` defaults to `../<stack root name>.threads`, relative to the
-  primary checkout. It is the one path that may contain `..`, and it must
-  resolve outside the primary checkout (`pot new` exits 2 and `doctor` fails
+- `threads_dir` defaults to `$XDG_DATA_HOME/slopkit/pot/<stack root name>`,
+  with `$HOME/.local/share` for an unset or relative `XDG_DATA_HOME`, and
+  `<stack root name>.threads` beside the stack when neither is usable. A
+  manifest value is relative to the primary checkout. It is the one path
+  that may contain `..`, and it must resolve outside the primary checkout (`pot new` exits 2 and `doctor` fails
   otherwise).
 - `ref` defaults to `[stack].default_branch`.
 - A profile's `devenv_dir` defaults to `profiles/<profile>`.

@@ -222,6 +222,8 @@ cat >"$STACK/pot.toml" <<EOF
 [stack]
 default_branch = "main"
 worktree_backend = "$E2E_BACKEND"
+# Keep thread roots in the throwaway dir, not the real XDG data dir.
+threads_dir = "../stack.threads"
 
 [repos.a]
 url = "file://$E2E_DIR/src/a"

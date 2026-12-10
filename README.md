@@ -31,7 +31,7 @@ $ pot up app --thread fix-login
 $ pot up app --thread new-billing   # in another terminal
 ```
 
-Each `--thread` gets its own checkout next to the stack, at `../<stack>.threads/<thread>`.
+Each `--thread` gets its own checkout of the stack, at `~/.local/share/slopkit/pot/<stack>/<thread>`.
 
 ## Write a manifest
 
@@ -46,7 +46,7 @@ Create `pot.toml` at the root of a git repo, the stack repo, and ignore the fold
 [stack]
 default_branch = "main"
 worktree_backend = "git"   # or "twig"; optional
-threads_dir = "../stack.threads"   # optional
+threads_dir = "../stack.threads"   # optional; default under ~/.local/share
 
 [repos.api]
 url = "git@example.com:api.git"
@@ -70,7 +70,7 @@ Defaults:
   them, so `status` and `clean` do not change. `"worktrunk"` is still accepted
   as an alias for `git`, with a warning, until 1.0.
 - `clone` is `repos/<name>`, relative to the stack root. Canonical clones always live in the primary checkout, the stack repo's main worktree.
-- `threads_dir` is `../<stack root name>.threads`, relative to the primary checkout, and must lie outside it. `pot new` and `pot up --thread` create thread roots there.
+- `threads_dir` is `$XDG_DATA_HOME/slopkit/pot/<stack root name>` (`~/.local/share/slopkit/pot/<stack root name>` when `XDG_DATA_HOME` is unset). A value in the manifest is relative to the primary checkout and must lie outside it. `pot new` and `pot up --thread` create thread roots there. `pot migrate` moves worktrees by renaming them, so keep `threads_dir` on the same filesystem as the stack.
 - `ref` is `[stack].default_branch`.
 - `devenv_dir` is `profiles/<profile>`.
 
@@ -87,15 +87,15 @@ pot finds `pot.toml` by walking up from the current directory. Set `POT_ROOT` to
 ```console
 $ pot doctor
 $ pot new login --profile chat
-$ cd ../stack.threads/login
+$ cd ~/.local/share/slopkit/pot/stack/login
 $ pot up chat
 ```
 
 `pot new` adds a checkout of the stack at `<threads_dir>/login` on branch `stack/login`, then a worktree of every repo the profile lists. `pot up` clones each missing canonical repo, creates or resumes the thread's worktrees, prints one line per worktree, then hands the terminal to devenv:
 
 ```text
-api -> /srv/stack.threads/login/repos/api
-web -> /srv/stack.threads/login/repos/web
+api -> /home/me/.local/share/slopkit/pot/stack/login/repos/api
+web -> /home/me/.local/share/slopkit/pot/stack/login/repos/web
 ```
 
 Run `pot up chat --dry-run` to print the commands it would run without creating worktrees or starting devenv.
@@ -178,7 +178,7 @@ From a checkout, with Nix installed:
 $ nix build .#pot              # pot only; uses devenv from PATH
 $ nix build .#cram             # the release bundle: pot + devenv
 $ ./result/bin/pot --version
-pot 0.6.0
+pot 0.6.1
 ```
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
