@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `pot up` stopped with devenv's `Input <repo> does not exist so it can't be
+  overridden` when a profile listed a repo its `devenv.yaml` does not declare
+  as an input. pot now passes `-o` only for declared inputs, still creates the
+  other repos' worktrees, and names them in its progress output.
+
 ## [0.6.2] - 2026-12-10
 
 ### Changed

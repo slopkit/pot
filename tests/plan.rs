@@ -166,7 +166,8 @@ fn inspection_argv_is_machine_readable() {
 
 #[test]
 fn up_argv_overrides_every_repo_then_runs_up() {
-    let argv = pot::argv::up_argv("devenv", &sample_plan());
+    let inputs = ["nixpkgs", "rig", "ui"].map(String::from).into();
+    let argv = pot::argv::up_argv("devenv", &sample_plan(), &inputs);
 
     assert_eq!(
         argv,
@@ -177,6 +178,25 @@ fn up_argv_overrides_every_repo_then_runs_up() {
             "-o",
             "rig",
             "path:/r.threads/t1/repos/rig",
+            "-o",
+            "ui",
+            "path:/r.threads/t1/repos/ui",
+            "up",
+        ]
+    );
+}
+
+#[test]
+fn up_argv_skips_repos_devenv_yaml_does_not_declare() {
+    let inputs = ["ui"].map(String::from).into();
+    let argv = pot::argv::up_argv("devenv", &sample_plan(), &inputs);
+
+    assert_eq!(
+        argv,
+        vec![
+            "devenv",
+            "--from",
+            "path:/r.threads/t1/envs/chat",
             "-o",
             "ui",
             "path:/r.threads/t1/repos/ui",

@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod down;
 pub mod exec;
 pub mod git;
+pub mod inputs;
 pub mod layout;
 pub mod ls;
 pub mod migrate;

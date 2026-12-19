@@ -59,6 +59,8 @@ copy_exclude = ["target/"]    # optional, needs copy_ignored_from
 
 `profiles/chat` holds the profile's `devenv.nix` and `devenv.yaml`. `pot up` refuses to write worktrees when the directory or `devenv.nix` is missing.
 
+`pot up` runs `devenv --from path:<devenv_dir> -o <repo> path:<worktree> … up`, overriding each profile repo that `devenv.yaml` declares as an input (`<repo>: { url: path:../../repos/<repo>, flake: false }`) with the thread's worktree. A repo the profile lists but `devenv.yaml` does not declare still gets its worktree, so it is there to read or edit, but devenv does not see it; `pot up` names such repos. devenv refuses to override an input it does not declare, so pot leaves them out of the `-o` list.
+
 Defaults:
 
 - `worktree_backend` is `git`; set it to `twig` to create worktrees with
