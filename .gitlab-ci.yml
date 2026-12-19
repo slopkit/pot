@@ -1,4 +1,4 @@
-stages: [test, build, release]
+stages: [sync, check, test, build, release, maintenance]
 
 workflow:
   rules:
@@ -17,6 +17,21 @@ default:
     when: [runner_system_failure, scheduler_failure]
 
 include:
+  # Run the Protector build `.protector/stack.nix` pins: bump its protector
+  # `rev` and `version` here together, to a short SHA published under
+  # `packages/generic/protector`.
+  - component: $CI_SERVER_FQDN/slopkit/protector/check@main
+    inputs:
+      stage: check
+      gate: ci
+      version: "540841b1"
+  - project: "slopkit/agency"
+    ref: "main"
+    file: "/templates/gitlab-ci/agentic.yml"
+    inputs:
+      node_image: "node:26"
+      agency_ref: "main"
+      agency_project: "slopkit/agency"
   - component: $CI_SERVER_FQDN/slopkit/cram/release@main
     inputs:
       app: pot
@@ -45,3 +60,9 @@ build:
     - nix build .#cram
     - ./result/bin/pot --version
     - ./result/bin/devenv --version
+
+# Run Protector's check on the Nix runner, as slopkit/cram does: the Execution
+# Shell is substituted from cache.slopkit.dev, which other runners cannot use.
+protector:check:
+  tags:
+    - nix
