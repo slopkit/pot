@@ -2,6 +2,7 @@
 //!
 //! Every function is pure: it returns the vector to run and touches nothing.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::plan::{ThreadPlan, Worktree};
@@ -40,13 +41,16 @@ pub fn twig_new_argv(
 /// per-thread project directory is the working directory. That keeps the
 /// profile shared and the process manager, ports, and `.devenv` state
 /// per thread.
-pub fn up_argv(devenv: &str, plan: &ThreadPlan) -> Vec<String> {
+///
+/// Only repos in `inputs`, the inputs the profile's `devenv.yaml` declares,
+/// get an `-o`: devenv refuses to override an input it does not declare.
+pub fn up_argv(devenv: &str, plan: &ThreadPlan, inputs: &BTreeSet<String>) -> Vec<String> {
     let mut argv = vec![
         devenv.to_string(),
         "--from".to_string(),
         format!("path:{}", plan.devenv_dir.display()),
     ];
-    for worktree in &plan.worktrees {
+    for worktree in plan.worktrees.iter().filter(|w| inputs.contains(&w.repo)) {
         argv.push("-o".to_string());
         argv.push(worktree.repo.clone());
         argv.push(format!("path:{}", worktree.path.display()));

@@ -11,6 +11,7 @@ use crate::clone;
 use crate::config::{is_plain_name, ConfigError, Manifest, WorktreeBackend};
 use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::git;
+use crate::inputs;
 use crate::layout::{Layout, Root};
 use crate::new;
 use crate::plan::{self, ThreadPlan, Worktree};
@@ -43,12 +44,35 @@ pub fn up(
     if !dry_run {
         exec::require_devenv()?;
     }
+    let m_in = m;
     let (root, m) = target(m, layout, thread, dry_run, progress, runner)?;
     let plan = plan_for(&m, &root, profile, branch, base, runner)?;
     let total = materialize(&m, layout, &plan, profile, dry_run, true, progress, runner)?;
 
+    // A dry run for a thread no checkout holds yet plans its profile at a path
+    // that does not exist; the checkout it would create carries this one's.
+    let profile_dir = if plan.devenv_dir.is_dir() {
+        plan.devenv_dir.clone()
+    } else {
+        m_in.profile(profile)?.devenv_dir
+    };
+    let declared = inputs::read(&profile_dir)
+        .with_context(|| format!("reading {}", profile_dir.join("devenv.yaml").display()))?;
+    let unused: Vec<&str> = plan
+        .worktrees
+        .iter()
+        .map(|w| w.repo.as_str())
+        .filter(|repo| !declared.contains(*repo))
+        .collect();
+    if !unused.is_empty() {
+        progress.info(format!(
+            "not a devenv.yaml input, so devenv does not see it: {}",
+            unused.join(", ")
+        ));
+    }
+
     let devenv = exec::devenv_bin();
-    let cmd = Cmd::new(argv::up_argv(&devenv, &plan)).with_cwd(plan.project_dir.clone());
+    let cmd = Cmd::new(argv::up_argv(&devenv, &plan, &declared)).with_cwd(plan.project_dir.clone());
     progress.phase(total, total, "devenv");
     if dry_run {
         println!("{}", cmd.display());

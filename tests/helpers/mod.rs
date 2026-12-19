@@ -258,7 +258,14 @@ impl Stack {
         for profile in manifest_profiles(text) {
             let profile_dir = root.join("profiles").join(&profile);
             fs::create_dir_all(&profile_dir).expect("create profile dir");
-            fs::write(profile_dir.join("devenv.yaml"), "inputs: {}\n").expect("write devenv.yaml");
+            // Every repo is an input, so `pot up` overrides each one.
+            let mut yaml = String::from("inputs:\n");
+            for repo in manifest_repos(text) {
+                yaml.push_str(&format!(
+                    "  {repo}:\n    url: path:../../repos/{repo}\n    flake: false\n"
+                ));
+            }
+            fs::write(profile_dir.join("devenv.yaml"), yaml).expect("write devenv.yaml");
             fs::write(profile_dir.join("devenv.nix"), "{ ... }:\n{\n}\n")
                 .expect("write devenv.nix");
         }

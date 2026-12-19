@@ -155,6 +155,50 @@ fn up_creates_each_worktree_on_the_thread_branch_then_execs_devenv() {
 }
 
 #[test]
+fn a_repo_devenv_yaml_does_not_declare_gets_a_worktree_but_no_override() {
+    let stack = Stack::real();
+    let yaml = stack.root().join("profiles/chat/devenv.yaml");
+    std::fs::write(
+        &yaml,
+        "inputs:\n  nixpkgs:\n    url: github:cachix/devenv-nixpkgs/rolling\n  ui:\n    url: path:../../repos/ui\n    flake: false\n",
+    )
+    .expect("write devenv.yaml");
+    stack.git(
+        stack.root(),
+        &["commit", "-q", "-am", "rig is not an input"],
+    );
+
+    let out = stack
+        .pot(&["up", "chat", "--thread", "chat"])
+        .output()
+        .expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(stack.worktree("chat", "rig").join("README").is_file());
+    let calls = stack.calls();
+    assert_eq!(
+        line(&calls[0].argv),
+        line(&[
+            stack.devenv.display().to_string(),
+            "--from".to_string(),
+            format!(
+                "path:{}",
+                stack.thread_root("chat").join("profiles/chat").display()
+            ),
+            "-o".to_string(),
+            "ui".to_string(),
+            format!("path:{}", stack.worktree("chat", "ui").display()),
+            "up".to_string(),
+        ])
+    );
+    let err = stderr(&out);
+    assert!(
+        err.contains("not a devenv.yaml input, so devenv does not see it: rig"),
+        "{err}"
+    );
+}
+
+#[test]
 fn up_resumes_existing_worktrees_without_creating_anything() {
     let stack = Stack::real();
     let first = stack
