@@ -15,7 +15,7 @@ Requires Linux x86_64 or WSL2, Git 2.38 or newer, and `curl`. The release carrie
 ```console
 $ curl -fsSL https://pot.slopkit.dev/install.sh | sh
 $ pot --version
-pot 0.6.2
+pot 0.6.3
 ```
 
 The script installs the newest stable release to `~/.local/bin/pot`. `pot update` replaces it with a later release.
