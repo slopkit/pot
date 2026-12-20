@@ -24,7 +24,6 @@
         commonArgs = {
           inherit src;
           strictDeps = true;
-          nativeBuildInputs = [ pkgs.pkg-config ];
         };
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
         pot = craneLib.buildPackage (
