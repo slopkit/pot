@@ -648,10 +648,10 @@ fn a_directory_that_is_not_a_worktree_is_a_warning_and_a_skip() {
 }
 
 #[test]
-fn a_detached_worktree_stops_the_preflight() {
+fn a_clean_detached_worktree_on_merged_work_switches_back_then_replays() {
     let stack = Stack::new();
     chat_thread(&stack);
-    let fixtures = stack.git_fixtures(&[("rig", "head", "HEAD\n")]);
+    let fixtures = stack.git_fixtures(&[("rig", "worktree-head", "HEAD\n")]);
 
     let out = stack
         .pot(&["pull", "chat"])
@@ -659,16 +659,157 @@ fn a_detached_worktree_stops_the_preflight() {
         .output()
         .expect("run pot");
 
-    assert_eq!(out.status.code(), Some(1), "pull: {:?}", out.status);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "pull: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("repo rig in thread chat"), "{stderr}");
-    assert!(stderr.contains("detached HEAD"), "{stderr}");
-    assert!(stderr.contains("chat/repos/rig"), "{stderr}");
+    assert!(
+        stderr.contains("rig was on a detached HEAD; switching it back to stack/chat"),
+        "{stderr}"
+    );
+    let calls = git_calls(&stack);
+    let rig = worktree(&stack, "chat", "rig");
+    let git = stack.git.display().to_string();
+    let switch = calls
+        .iter()
+        .position(|argv| {
+            argv == &vec![
+                git.clone(),
+                "-C".into(),
+                rig.display().to_string(),
+                "switch".into(),
+                "stack/chat".into(),
+            ]
+        })
+        .expect("pull did not switch rig back to stack/chat");
+    let rebase = calls
+        .iter()
+        .position(|argv| argv == &rebase(&git, &rig, "main"))
+        .expect("pull did not rebase rig");
+    assert!(
+        switch < rebase,
+        "rig rebased before it was back on its branch"
+    );
+}
+
+#[test]
+fn a_dry_run_prints_the_switch_back() {
+    let stack = Stack::new();
+    chat_thread(&stack);
+    let fixtures = stack.git_fixtures(&[("rig", "worktree-head", "HEAD\n")]);
+
+    let out = stack
+        .pot(&["pull", "chat", "--dry-run"])
+        .env("GIT_FIXTURES_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "pull: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("switch stack/chat"), "{stdout}");
     assert!(
         !verbs(&git_calls(&stack))
             .iter()
-            .any(|verb| verb == "fetch" || verb == "merge" || verb == "rebase"),
-        "a detached worktree let a ref move"
+            .any(|verb| verb == "switch" || verb == "rebase"),
+        "a dry run switched or rebased"
+    );
+}
+
+#[test]
+fn a_detached_commit_on_no_branch_skips_its_thread_and_the_others_replay() {
+    let stack = Stack::new();
+    chat_thread(&stack);
+    // `other` has no rig worktree, so the rig fixtures below reach only `chat`.
+    stack.thread("other", &["ui"]);
+    stack.project("other", "chat");
+    let fixtures = stack.git_fixtures(&[
+        ("rig", "worktree-head", "HEAD\n"),
+        ("rig", "merge-base-exit", "1\n"),
+    ]);
+
+    let out = stack
+        .pot(&["pull", "chat"])
+        .env("GIT_FIXTURES_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "pull: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("its commit is on neither stack/chat nor main"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("thread skipped"), "{stderr}");
+
+    let git = stack.git.display().to_string();
+    let calls = git_calls(&stack);
+    assert!(
+        calls.contains(&rebase(&git, &worktree(&stack, "other", "ui"), "main")),
+        "the other thread did not replay: {calls:?}"
+    );
+    for repo in ["rig", "ui"] {
+        assert!(
+            !calls.contains(&rebase(&git, &worktree(&stack, "chat", repo), "main")),
+            "the skipped thread's {repo} was rebased"
+        );
+    }
+}
+
+#[test]
+fn a_dirty_detached_worktree_skips_its_thread_with_a_warning() {
+    let stack = Stack::new();
+    chat_thread(&stack);
+    let fixtures = stack.git_fixtures(&[
+        ("rig", "worktree-head", "HEAD\n"),
+        ("rig", "worktree-status", " M devenv.nix\n"),
+    ]);
+
+    let out = stack
+        .pot(&["pull", "chat"])
+        .env("GIT_FIXTURES_DIR", &fixtures)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "pull: {:?}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("thread chat: repo rig"), "{stderr}");
+    assert!(
+        stderr.contains("detached HEAD and has local changes"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("thread skipped"), "{stderr}");
+    let verbs = verbs(&git_calls(&stack));
+    assert!(
+        !verbs
+            .iter()
+            .any(|verb| verb == "switch" || verb == "rebase"),
+        "a skipped thread was touched: {verbs:?}"
+    );
+    assert!(
+        verbs.iter().any(|verb| verb == "fetch"),
+        "the pins did not move: {verbs:?}"
     );
 }
 

@@ -52,7 +52,7 @@ for a in "$@"; do
     processes) sub=processes; break ;;
     clone) sub="$a"; break ;;
     new) sub=twig; break ;;
-    rev-parse|status|rev-list|fetch|merge|rebase|checkout) sub="$a"; break ;;
+    rev-parse|status|rev-list|fetch|merge|rebase|checkout|merge-base|switch|show-ref) sub="$a"; break ;;
   esac
 done
 
@@ -120,7 +120,13 @@ case "$sub" in
       printf '.git/%s\n' "$name"
       exit 0
     fi
-    fixture "$(repo_of "$@")" head "main"
+    # A thread worktree reads `<repo>.worktree-head` first, so a test can
+    # detach a worktree without detaching its canonical clone.
+    repo="$(repo_of "$@")"
+    case "$*" in
+      */slopkit/pot/*) fixture "$repo" worktree-head "$(fixture "$repo" head "main")" ;;
+      *) fixture "$repo" head "main" ;;
+    esac
     printf '\n'
     exit 0
     ;;
@@ -154,6 +160,11 @@ case "$sub" in
       printf 'error: %s exploded\n' "$sub" >&2
     fi
     exit "$code"
+    ;;
+  merge-base|switch|show-ref)
+    # `merge-base --is-ancestor`, `switch <branch>`, `show-ref --verify`:
+    # exit status only, from `<repo>.<verb>-exit`, else 0.
+    exit "$(fixture_exit "$(repo_of "$@")" "$sub-exit")"
     ;;
   rebase)
     repo="$(repo_of "$@")"

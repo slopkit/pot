@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `pot pull` no longer refuses the whole run when a thread worktree is on a
+  detached HEAD, usually left behind by a release that checked out the merge
+  commit or tag. A clean detached worktree whose commit is already on the
+  thread's branch or on the repo's ref is switched back to the thread's branch
+  before the rebase. Any other detached worktree skips its whole thread with a
+  warning naming the reason, and the other threads still replay.
+
 - `pot up` stopped with devenv's `Input <repo> does not exist so it can't be
   overridden` when a profile listed a repo its `devenv.yaml` does not declare
   as an input. pot now passes `-o` only for declared inputs, still creates the
