@@ -126,7 +126,7 @@ What each refusal means and how to clear it is in [docs/recipes/upgrade-pins.md]
 | `pot status [<thread> \| --all] [--json]` | Print one row per repo: thread, repo, branch, state, ahead (commits whose work is not on the repo's ref yet; 0 once merged), path. `--json` emits an array with the same rows. |
 | `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its checkout and its stack branch (kept when not merged). The primary checkout's thread switches the clones back to their refs. Refuses dirty worktrees, commits not on the repo's ref, and a running stack; `--force` overrides the first two. A branch whose work is already on the ref, including through a squash merge, counts as merged. |
 | `pot clone <profile> [--dry-run]` | Create the profile's missing canonical clones. |
-| `pot pull [<profile> [<repo>]] [--all] [--dry-run]` | Fast-forward the selected canonical clones to `origin/<ref>`, then rebase every thread worktree that lists those repos. No argument opens the picker; `<profile>` uses profile order and `--all` uses repo-name order. A clone on a thread branch moves its ref without a checkout. Refuses dirty or mid-rebase worktrees, a dirty canonical clone on its ref, a detached clone, and a local ref with commits not on its origin. |
+| `pot pull [<profile> [<repo>]] [--all] [--dry-run]` | Fast-forward the selected canonical clones to `origin/<ref>`, then rebase every thread worktree that lists those repos. No argument opens the picker; `<profile>` uses profile order and `--all` uses repo-name order. A clone on a thread branch moves its ref without a checkout. Refuses dirty or mid-rebase worktrees, a dirty canonical clone on its ref, a detached clone, and a local ref with commits not on its origin. A detached thread worktree goes back to the thread's branch when it is clean and its commit is on that branch or on the repo's ref; otherwise its thread is skipped with a warning. |
 | `pot doctor [--json]` | Check the host and stack layout. `--json` emits the report. |
 | `pot ci <profile>` | Run `devenv test` in the profile directory against canonical refs, with no thread overrides. |
 | `pot ls` | List profiles and threads, with each thread's checkout. |
@@ -176,7 +176,7 @@ From a checkout, with Nix installed:
 $ nix build .#pot              # pot only; uses devenv from PATH
 $ nix build .#cram             # the release bundle: pot + devenv
 $ ./result/bin/pot --version
-pot 0.6.2
+pot 0.6.3
 ```
 
 CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.

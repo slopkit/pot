@@ -58,6 +58,13 @@ pub fn ref_exists_argv(git: &str, clone: &Path, full_ref: &str) -> Vec<String> {
     argv(git, clone, &["show-ref", "--verify", "--quiet", full_ref])
 }
 
+/// `git -C <path> merge-base --is-ancestor <commit> <of>`
+///
+/// Exit 0 when `commit` is reachable from `of`, 1 when it is not.
+pub fn is_ancestor_argv(git: &str, path: &Path, commit: &str, of: &str) -> Vec<String> {
+    argv(git, path, &["merge-base", "--is-ancestor", commit, of])
+}
+
 /// `git -C <clone> worktree add -b <branch> <path> <base>` for a new branch,
 /// or `git -C <clone> worktree add <path> <branch>` for an existing one.
 pub fn worktree_add_argv(
@@ -435,6 +442,22 @@ pub fn worktree_at<'a>(entries: &'a [WorktreeEntry], path: &Path) -> Option<&'a 
 /// True when the local branch exists.
 pub fn branch_exists(runner: &dyn Runner, git: &str, clone: &Path, branch: &str) -> Result<bool> {
     exists(runner, &Cmd::new(branch_exists_argv(git, clone, branch)))
+}
+
+/// True when the full ref exists.
+pub fn ref_exists(runner: &dyn Runner, git: &str, clone: &Path, full_ref: &str) -> Result<bool> {
+    exists(runner, &Cmd::new(ref_exists_argv(git, clone, full_ref)))
+}
+
+/// True when `commit` is reachable from `of`. Both must name commits.
+pub fn is_ancestor(
+    runner: &dyn Runner,
+    git: &str,
+    path: &Path,
+    commit: &str,
+    of: &str,
+) -> Result<bool> {
+    exists(runner, &Cmd::new(is_ancestor_argv(git, path, commit, of)))
 }
 
 fn exists(runner: &dyn Runner, cmd: &Cmd) -> Result<bool> {

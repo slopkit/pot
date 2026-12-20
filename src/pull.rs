@@ -10,7 +10,14 @@
 //! It refuses rather than overwrite local work. A dirty or mid-rebase
 //! worktree, a dirty canonical clone on its ref, a clone on a detached HEAD,
 //! and a local ref with commits not on `origin/<ref>` all stop the run;
-//! nothing is autostashed, reset, or committed. A canonical clone that the
+//! nothing is autostashed, reset, or committed.
+//!
+//! A thread worktree on a detached HEAD is usually left over from a release
+//! (an agent checked out the merge commit or the tag to look at it). When it
+//! is clean and its commit is already on the thread's branch or on the repo's
+//! ref, nothing can be lost: the replay switches it back to the thread's
+//! branch first. Any other detached worktree skips its whole thread with a
+//! warning, so one forgotten checkout does not block every other thread. A canonical clone that the
 //! primary checkout's thread has switched to its thread branch keeps working:
 //! its ref moves with `fetch . origin/<ref>:<ref>`, and the thread replays
 //! like any other.
@@ -26,6 +33,7 @@ use crate::config::{ConfigError, Manifest};
 use crate::exec::{self, Cmd, Output, Runner};
 use crate::git;
 use crate::layout::Layout;
+use crate::plan;
 use crate::progress::Progress;
 use crate::thread;
 
@@ -111,6 +119,9 @@ struct RepoReplay {
     worktree: PathBuf,
     /// The profile lists this repo for the thread but the directory is absent.
     missing: bool,
+    /// The worktree is on a detached HEAD that is safe to leave: the replay
+    /// switches it to this branch before it rebases.
+    switch_to: Option<String>,
 }
 
 /// A thread that uses at least one selected repo.
@@ -120,6 +131,8 @@ struct ThreadReplay {
     /// The manifest the thread's checkout carries, for the running check.
     manifest: Manifest,
     project_dir: PathBuf,
+    /// The branch the thread's worktrees should be on.
+    branch: String,
     repos: Vec<RepoReplay>,
 }
 
@@ -234,15 +247,18 @@ fn thread_replays(
                     repo: repo.clone(),
                     worktree: root.path.join(rel),
                     missing: false,
+                    switch_to: None,
                 })
             })
             .collect();
         if repos.is_empty() {
             continue;
         }
+        let branch = plan::default_branch(root, &thread_m.stack.default_branch);
         threads.push(ThreadReplay {
             thread,
             project_dir: root.project_dir(),
+            branch,
             manifest: thread_m,
             repos,
         });
@@ -255,9 +271,16 @@ fn thread_replays(
 /// A running process manager, a worktree already mid-rebase, and a dirty
 /// worktree in a selected repo all stop the run before a ref moves. A missing
 /// worktree is one warning and a per-repo skip, so the thread's other repos
-/// still replay. State in an unselected repo is not checked.
-fn preflight(threads: &mut [ThreadReplay], progress: &Progress, runner: &dyn Runner) -> Result<()> {
-    for thread in threads.iter_mut() {
+/// still replay. A detached worktree is either marked for a switch back to
+/// the thread's branch or skips its whole thread with a warning (see
+/// `detached_plan`). State in an unselected repo is not checked.
+fn preflight(
+    threads: &mut Vec<ThreadReplay>,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    let mut skipped = Vec::new();
+    for (index, thread) in threads.iter_mut().enumerate() {
         thread::ensure_not_running(
             &thread.manifest,
             &thread.thread,
@@ -303,18 +326,33 @@ fn preflight(threads: &mut [ThreadReplay], progress: &Progress, runner: &dyn Run
             }
         }
 
-        for repo in &live {
-            if head_branch(&repo.worktree, progress, runner)? == "HEAD" {
-                let path = repo.worktree.display();
-                bail!(
-                    "repo {} in thread {}: worktree {path} is on a detached HEAD, so a rebase there would move the detached commit and leave the thread's branch behind\nhint: check out the thread's branch in {path}, then retry `pot pull`\npreflight is read-only; nothing was pulled",
-                    repo.repo.name,
-                    thread.thread,
-                    path = path,
-                );
+        let mut skip = None;
+        for repo in thread.repos.iter_mut().filter(|repo| !repo.missing) {
+            if head_branch(&repo.worktree, progress, runner)? != "HEAD" {
+                continue;
+            }
+            match detached_plan(repo, &thread.branch, progress, runner)? {
+                Ok(()) => repo.switch_to = Some(thread.branch.clone()),
+                Err(reason) => {
+                    skip = Some(format!(
+                        "thread {}: repo {} at {} is on a detached HEAD and {reason}; thread skipped, nothing in it was replayed\nhint: check out {} in {} (or commit the detached work to a branch), then run `pot pull` again",
+                        thread.thread,
+                        repo.repo.name,
+                        repo.worktree.display(),
+                        thread.branch,
+                        repo.worktree.display(),
+                    ));
+                    break;
+                }
             }
         }
+        if let Some(message) = skip {
+            progress.warn(message);
+            skipped.push(index);
+            continue;
+        }
 
+        let live: Vec<&RepoReplay> = thread.repos.iter().filter(|repo| !repo.missing).collect();
         let mut dirty = Vec::new();
         for repo in &live {
             if !is_clean(&repo.worktree, progress, runner)? {
@@ -329,7 +367,59 @@ fn preflight(threads: &mut [ThreadReplay], progress: &Progress, runner: &dyn Run
             );
         }
     }
+    for index in skipped.into_iter().rev() {
+        threads.remove(index);
+    }
     Ok(())
+}
+
+/// Whether a detached worktree can go back to the thread's branch without
+/// losing anything: `Ok(())` when it can, else why not.
+///
+/// Safe means three things. The worktree is clean. The thread's branch
+/// exists and no other worktree has it checked out, so `git switch` works.
+/// The detached commit is reachable from the thread's branch, `origin/<ref>`,
+/// or `<ref>`, so leaving it orphans nothing.
+fn detached_plan(
+    repo: &RepoReplay,
+    branch: &str,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<std::result::Result<(), String>> {
+    let git = exec::git_bin();
+    let path = &repo.worktree;
+
+    if !is_clean(path, progress, runner)? {
+        return Ok(Err("has local changes".to_string()));
+    }
+    if !git::branch_exists(runner, &git, path, branch)? {
+        return Ok(Err(format!("the thread's branch {branch} does not exist")));
+    }
+    let entries = git::worktrees(runner, &git, path)?;
+    if let Some(other) = entries
+        .iter()
+        .find(|entry| entry.branch.as_deref() == Some(branch) && !git::same_path(&entry.path, path))
+    {
+        return Ok(Err(format!(
+            "{branch} is checked out at {}",
+            other.path.display()
+        )));
+    }
+
+    let base = &repo.repo.base_ref;
+    let candidates = [
+        format!("refs/heads/{branch}"),
+        format!("refs/remotes/origin/{base}"),
+        format!("refs/heads/{base}"),
+    ];
+    for full_ref in &candidates {
+        if git::ref_exists(runner, &git, path, full_ref)?
+            && git::is_ancestor(runner, &git, path, "HEAD", full_ref)?
+        {
+            return Ok(Ok(()));
+        }
+    }
+    Ok(Err(format!("its commit is on neither {branch} nor {base}")))
 }
 
 /// Phase 1: clone, check, fetch, and fast-forward each selected repo, in
@@ -552,6 +642,40 @@ fn replay_threads(
                 format!("thread {} repo {}", thread.thread, repo.repo.name),
             );
             index += 1;
+
+            if let Some(branch) = &repo.switch_to {
+                let switch = Cmd::new(git::switch_argv(&git, &repo.worktree, branch, None));
+                if dry_run {
+                    println!("{}", switch.display());
+                } else {
+                    progress.info(format!(
+                        "thread {}: {} was on a detached HEAD; switching it back to {branch}",
+                        thread.thread, repo.repo.name
+                    ));
+                    let output = progress.run(
+                        runner,
+                        &switch,
+                        format!(
+                            "thread {} repo {}: git switch",
+                            thread.thread, repo.repo.name
+                        ),
+                    )?;
+                    if !output.success() {
+                        bail!(
+                            "repo {} in thread {} failed to switch back to {branch}\ncommand: {}\nstderr:\n{}\n{}",
+                            repo.repo.name,
+                            thread.thread,
+                            switch.display(),
+                            stderr_tail(&output),
+                            if replayed.is_empty() {
+                                "replayed: none".to_string()
+                            } else {
+                                format!("replayed: {}", replayed.join(", "))
+                            },
+                        );
+                    }
+                }
+            }
 
             let cmd = Cmd::new(argv::git_rebase_argv(
                 &git,
