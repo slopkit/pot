@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Anonymous command telemetry: one `cli.command.completed` event per command,
+  with the command name (never its arguments), exit code, duration, pot
+  version, OS, architecture and whether it ran in CI. The first command that
+  sends one prints a notice. `pot analytics [on|off]` shows or changes the
+  setting; `DO_NOT_TRACK=1` and `SLOPKIT_ANALYTICS=off` also turn it off.
+
 ## [0.6.3] - 2026-12-20
 
 ### Fixed

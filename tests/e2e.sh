@@ -33,6 +33,8 @@ STOPPED=0
 
 # Keep the run hermetic: no inherited executable overrides.
 unset POT_GIT POT_TWIG POT_DEVENV POT_ROOT
+# Test runs never send telemetry.
+export DO_NOT_TRACK=1
 
 missing=()
 for tool in git devenv curl; do

@@ -187,6 +187,17 @@ pub enum Command {
     },
     /// List profiles and threads, with each thread's checkout
     Ls,
+    /// Show or change anonymous command telemetry
+    ///
+    /// pot sends one event per command: an anonymous installation ID, the
+    /// command name, exit code, duration, pot version, OS and architecture,
+    /// and whether it ran in CI. Never arguments, paths, or file contents.
+    /// `DO_NOT_TRACK=1` or `SLOPKIT_ANALYTICS=off` also turn it off.
+    Analytics {
+        /// `on` or `off`. Default: print the current setting
+        #[arg(value_parser = ["on", "off"])]
+        action: Option<String>,
+    },
     /// Run the bundled git-twig: `pot __twig new …` is `git twig new …`
     ///
     /// Internal. `pot up` with `worktree_backend = "twig"` runs pot itself

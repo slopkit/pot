@@ -18,5 +18,6 @@ pub mod progress;
 pub mod pull;
 pub mod seed;
 pub mod status;
+pub mod telemetry;
 pub mod thread;
 pub mod up;

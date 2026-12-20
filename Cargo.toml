@@ -17,6 +17,7 @@ reflink-copy = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
+slopkit-analytics = { git = "https://gitlab.techtailors.net/slopkit/analytics.git", rev = "24f6b101a1b8722fbb397a86fc3624b8bca062c5", features = ["cli"] }
 
 [dev-dependencies]
 tempfile = "3"
