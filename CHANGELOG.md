@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Anonymous command telemetry: one `cli.command.completed` event per command,
+  with the command name (never its arguments), exit code, duration, pot
+  version, OS, architecture and whether it ran in CI. The first command that
+  sends one prints a notice. `pot analytics [on|off]` shows or changes the
+  setting; `DO_NOT_TRACK=1` and `SLOPKIT_ANALYTICS=off` also turn it off.
+
+### Changed
+
+- Telemetry HTTPS runs on rustls with the ring provider and the operating
+  system's trust store (slopkit-analytics 0.3.0), read from the system CA
+  bundle or `SSL_CERT_FILE`. aws-lc is no longer built, and the static binary
+  is about 2.3 MB smaller.
+
 ## [0.6.3] - 2026-12-20
 
 ### Fixed

@@ -48,6 +48,15 @@ devenv gives the second thread the next free ports. `pot status` prints one row 
 - [docs/comparison.md](docs/comparison.md): pot next to monorepos, Compose, microVMs and remote dev environments.
 - [CHANGELOG.md](CHANGELOG.md)
 
+## Telemetry
+
+pot sends one anonymous event per command to [analytics.slopkit.dev](https://analytics.slopkit.dev). The first command that sends one prints a notice.
+
+- Collected: an anonymous installation ID, the command name (`up`, `status`, ...), exit code, duration, pot version, OS and architecture, and whether it ran in CI.
+- Never collected: arguments, paths, file contents, environment variables, tokens or secrets, or who you are.
+
+Turn it off with `pot analytics off`, or set `DO_NOT_TRACK=1` or `SLOPKIT_ANALYTICS=off`. `pot analytics` prints the current setting, and `pot analytics on` turns it back on.
+
 ## Status
 
 Pre-alpha. Expect breakage, and [open an issue](https://github.com/slopkit/pot/issues) when you hit it.

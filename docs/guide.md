@@ -131,6 +131,7 @@ What each refusal means and how to clear it is in [docs/recipes/upgrade-pins.md]
 | `pot ci <profile>` | Run `devenv test` in the profile directory against canonical refs, with no thread overrides. |
 | `pot ls` | List profiles and threads, with each thread's checkout. |
 | `pot migrate [--keep <thread>] [--dry-run]` | Move threads from the old `threads/<thread>` layout into their own checkouts, keeping branches, commits, uncommitted changes, and `.devenv/state`. |
+| `pot analytics [on\|off]` | Print or change anonymous command telemetry, kept in `$XDG_CONFIG_HOME/pot/analytics.toml`. `DO_NOT_TRACK=1` or `SLOPKIT_ANALYTICS=off` also turn it off. See the README's Telemetry section for what is sent. |
 
 Commands use the thread of the checkout they run in. A thread's name is its checkout's directory name. Its branch is the one its repos already share, else the checkout's own branch (when it is not the default branch), else `stack/<thread>`. Worktrees live at `<thread root>/repos/<repo>`.
 

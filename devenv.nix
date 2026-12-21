@@ -27,6 +27,6 @@
     echo "  next:   cargo test, then bash tests/e2e.sh"
   '';
 
-  scripts.test.exec = "cargo test --locked";
-  scripts.e2e.exec = "bash tests/e2e.sh";
+  scripts.test.exec = "DO_NOT_TRACK=1 cargo test --locked";
+  scripts.e2e.exec = "DO_NOT_TRACK=1 bash tests/e2e.sh";
 }

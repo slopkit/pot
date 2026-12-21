@@ -519,6 +519,7 @@ impl Stack {
             .env("POT_TWIG", &self.twig)
             .env("ARGV_LOG", &self.log)
             .env("XDG_DATA_HOME", self.data_home())
+            .env("DO_NOT_TRACK", "1")
             .env_remove("POT_ROOT")
             .env_remove("POT_QUIET")
             .env_remove("POT_NO_TUI")

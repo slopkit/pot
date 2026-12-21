@@ -9,8 +9,27 @@ use pot::layout::Layout;
 use pot::progress::Progress;
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let telemetry = pot::telemetry::telemetry();
+    let command = pot::telemetry::command(&args);
+    let code = telemetry.run(&args, &command, || {
+        let args = Args::parse();
+        if let Command::Analytics { action } = &args.command {
+            return telemetry.command(action.as_deref());
+        }
+        exit_code(run(args))
+    });
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// Print an error the way pot always has and name its exit code: 2 for usage
+/// errors, 1 for the rest.
+fn exit_code(result: Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
         Err(err) => {
             eprintln!("pot: {err:#}");
             if let Some(config) = err.downcast_ref::<ConfigError>() {
@@ -19,16 +38,15 @@ fn main() -> ExitCode {
                 }
             }
             if is_usage_error(&err) {
-                ExitCode::from(2)
+                2
             } else {
-                ExitCode::from(1)
+                1
             }
         }
     }
 }
 
-fn run() -> Result<()> {
-    let args = Args::parse();
+fn run(args: Args) -> Result<()> {
     if let Command::Twig { args } = &args.command {
         let cwd = std::env::current_dir()?;
         let code = git_twig::run(&cwd, args)?;
@@ -133,7 +151,9 @@ fn run() -> Result<()> {
         Command::Doctor { json } => pot::doctor::doctor(&m, &layout, json, &runner),
         Command::Ci { profile } => pot::ci::ci(&m, &profile, &progress, &runner, &exe),
         Command::Ls => pot::ls::ls(&m, &layout),
-        Command::Twig { .. } => unreachable!("handled before the manifest loads"),
+        Command::Twig { .. } | Command::Analytics { .. } => {
+            unreachable!("handled before the manifest loads")
+        }
     }
 }
 
