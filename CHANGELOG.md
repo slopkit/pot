@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Each release publishes pot's docs and `--help` as one snapshot in the package
+  registry (`smartass:snapshot`), which agents' `ask` tool answers from.
 - Anonymous command telemetry: one `cli.command.completed` event per command,
   with the command name (never its arguments), exit code, duration, pot
   version, OS, architecture and whether it ran in CI. The first command that

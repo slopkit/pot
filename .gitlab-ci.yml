@@ -44,6 +44,13 @@ include:
       website_root: public
       website_token: CRAM_WEBSITE_TOKEN
       push_token: CRAM_PUSH_TOKEN
+  # The docs and help the shared oracle answers questions from (rig `layers/ask`),
+  # packed and published with each release.
+  - component: $CI_SERVER_FQDN/slopkit/smartass/snapshot@main
+    inputs:
+      corpus: pot
+      help_of: pot
+      website_project: slopkit/pot-website
 
 test:
   stage: test
