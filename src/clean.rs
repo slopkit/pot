@@ -20,14 +20,14 @@ use crate::thread;
 /// the checkout itself and its stack branch; in the primary checkout, switch
 /// every canonical clone back to its ref and delete the thread branch.
 ///
-/// Dirty worktrees, commits not on the repo's ref, and directories that are
-/// not a registered worktree are refused unless `force` is set: nothing is
-/// removed and the message names every repo. A thread root's own stack files
-/// count as a worktree too. Its stack branch is deleted only when the stack's
-/// default branch already has its work, and kept with a note otherwise. A
-/// registered worktree whose directory is already gone is pruned; its branch
-/// is kept, because pot cannot inspect it. With `dry_run`, print the commands
-/// and change nothing.
+/// Dirty worktrees, commits on neither the repo's ref nor `origin/<ref>`, and
+/// directories that are not a registered worktree are refused unless `force`
+/// is set: nothing is removed and the message names every repo. A thread
+/// root's own stack files count as a worktree too. Its stack branch is deleted
+/// only when the stack's default branch, local or on origin, already has its
+/// work, and kept with a note otherwise. A registered worktree whose directory
+/// is already gone is pruned; its branch is kept, because pot cannot inspect
+/// it. With `dry_run`, print the commands and change nothing (no fetch either).
 pub fn clean(
     m: &Manifest,
     layout: &Layout,
@@ -84,12 +84,27 @@ pub fn clean(
 
     // A clean worktree can still hold commits that are not on the repo's ref.
     // `branch -D` would delete them, so refuse until the caller says --force.
-    // A branch whose work is already merged (a squash merge) is Ahead 0.
-    let unmerged: Vec<&str> = rows
-        .iter()
-        .filter(|row| row.ahead > 0)
-        .map(|row| row.repo.as_str())
-        .collect();
+    // A branch whose work is already merged (a squash merge) is Ahead 0. The
+    // local ref may lag behind origin, so a branch merged there counts too.
+    let mut unmerged: Vec<&str> = Vec::new();
+    for row in rows.iter().filter(|row| row.ahead > 0) {
+        let merged_on_origin = match (m.repos.get(&row.repo), row.head.as_deref()) {
+            (Some(repo), Some(head)) => on_origin(
+                runner,
+                &git_bin,
+                &repo.clone,
+                &repo.base_ref,
+                head,
+                dry_run,
+                progress,
+                &format!("repo {}", row.repo),
+            )?,
+            _ => false,
+        };
+        if !merged_on_origin {
+            unmerged.push(row.repo.as_str());
+        }
+    }
     if !unmerged.is_empty() && !force {
         bail!(
             "thread '{thread}' has commits not on the repo's ref: {}; nothing removed (use --force)",
@@ -172,7 +187,7 @@ pub fn clean(
             Cmd::new(force_remove_argv(&git_bin, &layout.primary, &root.path)),
         ));
         if let Some(branch) = &root.branch {
-            if stack_branch_merged(m, layout, branch, runner)? || force {
+            if force || stack_branch_merged(m, layout, branch, dry_run, progress, runner)? {
                 commands.push((
                     "stack".to_string(),
                     format!("deleting branch {branch}"),
@@ -279,16 +294,78 @@ fn own_paths(m: &Manifest) -> Vec<PathBuf> {
     paths
 }
 
-/// True when the stack's default branch already has the work of `branch`.
+/// True when the stack's default branch already has the work of `branch`,
+/// locally or on origin.
 fn stack_branch_merged(
     m: &Manifest,
     layout: &Layout,
     branch: &str,
+    dry_run: bool,
+    progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<bool> {
     let git_bin = exec::git_bin();
-    let base = git::resolve_base(runner, &git_bin, &layout.primary, &m.stack.default_branch)?;
-    Ok(git::ahead(runner, &git_bin, &layout.primary, &base, branch)? == 0)
+    let default = &m.stack.default_branch;
+    let base = git::resolve_base(runner, &git_bin, &layout.primary, default)?;
+    if git::ahead(runner, &git_bin, &layout.primary, &base, branch)? == 0 {
+        return Ok(true);
+    }
+    on_origin(
+        runner,
+        &git_bin,
+        &layout.primary,
+        default,
+        branch,
+        dry_run,
+        progress,
+        "stack",
+    )
+}
+
+/// True when `origin/<reference>` already has the work of `head`, which the
+/// local `reference` does not: the thread merged upstream and the canonical
+/// clone has not been pulled yet. Fetches `origin <reference>` first, which
+/// moves only that remote-tracking ref, so no worktree or thread changes. A
+/// dry run skips the fetch and uses the ref as it is. A clone without an
+/// origin, a failed fetch or a missing `origin/<reference>` count as not
+/// merged.
+#[allow(clippy::too_many_arguments)]
+fn on_origin(
+    runner: &dyn Runner,
+    git_bin: &str,
+    clone: &Path,
+    reference: &str,
+    head: &str,
+    dry_run: bool,
+    progress: &Progress,
+    label: &str,
+) -> Result<bool> {
+    if !runner
+        .run(&Cmd::new(git::origin_url_argv(git_bin, clone)))?
+        .success()
+    {
+        return Ok(false);
+    }
+    if !dry_run {
+        let fetch = Cmd::new(git::fetch_origin_argv(git_bin, clone, reference));
+        let output = progress.run(
+            runner,
+            &fetch,
+            format!("{label}: fetching origin/{reference}"),
+        )?;
+        if !output.success() {
+            progress.info(format!(
+                "{label}: `{}` exited {}; using the last fetched origin/{reference}",
+                fetch.display(),
+                output.status
+            ));
+        }
+    }
+    let remote = format!("refs/remotes/origin/{reference}");
+    if !git::ref_exists(runner, git_bin, clone, &remote)? {
+        return Ok(false);
+    }
+    Ok(git::ahead(runner, git_bin, clone, &remote, head)? == 0)
 }
 
 /// `git -C <primary> worktree remove --force <root>`

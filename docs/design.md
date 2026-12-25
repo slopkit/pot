@@ -178,11 +178,13 @@ pot ls
   holds none. `--all` reports every thread.
 - `clean` removes a thread. In a thread root it removes the repo worktrees and
   branches, then the root itself (`git worktree remove`), then the root's stack
-  branch when that is merged into `default_branch` (kept with a note
+  branch when that is merged into `default_branch` or its origin (kept with a note
   otherwise). In the primary checkout it switches each clone back to its
   `ref`, deletes the thread branch, and removes `.pot/profile`, `devenv.lock`
   and `.devenv`. It refuses dirty worktrees, uncommitted changes to the root's
-  stack files, commits not on the repo's ref, a running stack, and directories
+  stack files, commits on neither the repo's ref nor `origin/<ref>` (fetched
+  first, so a thread merged upstream cleans without `pot pull`), a running
+  stack, and directories
   under `repos/` that are not worktrees of their repo; `--force` overrides the
   dirty and unmerged checks. A registered worktree whose directory is gone is
   pruned, and its branch kept.
