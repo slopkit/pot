@@ -28,6 +28,9 @@ pub struct Row {
     pub ahead: i64,
     pub behind: i64,
     pub dirty: bool,
+    /// The worktree's HEAD commit; `None` before the first commit.
+    #[serde(skip)]
+    pub head: Option<String>,
 }
 
 /// The manifest a thread root carries, with the canonical clones pointed at
@@ -134,6 +137,7 @@ pub fn rows(
             ahead,
             behind,
             dirty: changes.dirty(),
+            head: worktree.head.clone(),
         });
     }
 

@@ -403,3 +403,102 @@ fn the_primary_thread_returns_the_clones_to_their_ref() {
     );
     assert!(!stack.root().join(".pot/profile").exists());
 }
+
+/// Give `dir` a bare origin with its current `main`, and return a separate
+/// clone of that origin to merge in, as a forge would.
+fn with_origin(stack: &Stack, dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let bare = stack.base().join(format!("{name}-origin.git"));
+    let upstream = stack.base().join(format!("{name}-upstream"));
+    let (bare_s, upstream_s) = (bare.display().to_string(), upstream.display().to_string());
+    stack.git(
+        stack.base(),
+        &["init", "-q", "--bare", "-b", "main", &bare_s],
+    );
+    stack.git(dir, &["remote", "add", "origin", &bare_s]);
+    stack.git(dir, &["push", "-q", "origin", "main"]);
+    stack.git(stack.base(), &["clone", "-q", &bare_s, &upstream_s]);
+    upstream
+}
+
+/// Squash-merge `branch` of `dir` into origin's `main` without touching the
+/// local `main` or `origin/main` of `dir`.
+fn squash_on_origin(
+    stack: &Stack,
+    dir: &std::path::Path,
+    upstream: &std::path::Path,
+    branch: &str,
+) {
+    stack.git(dir, &["push", "-q", "origin", branch]);
+    stack.git(upstream, &["fetch", "-q", "origin"]);
+    stack.git(
+        upstream,
+        &["merge", "--squash", "-q", &format!("origin/{branch}")],
+    );
+    stack.git(upstream, &["commit", "-q", "-m", "squash"]);
+    stack.git(upstream, &["push", "-q", "origin", "main"]);
+}
+
+#[test]
+fn a_thread_merged_on_origin_is_cleaned_while_the_local_ref_is_behind() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    let clone = stack.clone_dir("rig");
+    let upstream = with_origin(&stack, &clone, "rig");
+    stack.commit(&stack.worktree("chat", "rig"), "work.txt", "w\n", "work");
+    squash_on_origin(&stack, &clone, &upstream, "stack/chat");
+    let local_main = stack.git(&clone, &["rev-parse", "main"]);
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(!has_branch(&stack, "rig", "stack/chat"));
+    assert!(!stack.thread_root("chat").exists());
+    assert_eq!(
+        stack.git(&clone, &["rev-parse", "main"]),
+        local_main,
+        "clean moved the local ref"
+    );
+}
+
+#[test]
+fn a_thread_not_merged_on_origin_still_needs_force() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    let clone = stack.clone_dir("rig");
+    with_origin(&stack, &clone, "rig");
+    stack.commit(&stack.worktree("chat", "rig"), "work.txt", "w\n", "work");
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("commits not on the repo's ref: rig"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(has_branch(&stack, "rig", "stack/chat"));
+}
+
+#[test]
+fn a_stack_branch_merged_on_origin_is_deleted() {
+    let stack = Stack::real();
+    stack.real_thread("chat", &["rig"]);
+    let upstream = with_origin(&stack, stack.root(), "stack");
+    stack.commit(
+        &stack.thread_root("chat"),
+        "profiles/note.txt",
+        "n\n",
+        "profile work",
+    );
+    squash_on_origin(&stack, stack.root(), &upstream, "stack/chat");
+
+    let out = stack.pot(&["clean", "chat"]).output().expect("run pot");
+
+    assert!(out.status.success(), "stderr:\n{}", stderr(&out));
+    assert!(!stderr(&out).contains("kept"), "{}", stderr(&out));
+    assert_eq!(
+        stack.git(stack.root(), &["branch", "--list", "stack/chat"]),
+        "",
+        "the stack branch merged on origin was kept"
+    );
+}

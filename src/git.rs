@@ -100,6 +100,16 @@ pub fn switch_argv(
     }
 }
 
+/// `git -C <clone> remote get-url origin`: exit 0 when the clone has an origin.
+pub fn origin_url_argv(git: &str, clone: &Path) -> Vec<String> {
+    argv(git, clone, &["remote", "get-url", "origin"])
+}
+
+/// `git -C <clone> fetch --quiet origin <ref>`: refresh `origin/<ref>` only.
+pub fn fetch_origin_argv(git: &str, clone: &Path, reference: &str) -> Vec<String> {
+    argv(git, clone, &["fetch", "--quiet", "origin", reference])
+}
+
 /// `git -C <worktree> worktree move <from> <to>`
 pub fn worktree_move_argv(git: &str, clone: &Path, from: &Path, to: &Path) -> Vec<String> {
     let mut argv = argv(git, clone, &["worktree", "move"]);

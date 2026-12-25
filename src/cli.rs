@@ -120,7 +120,8 @@ pub enum Command {
     /// checkout and its stack branch (kept when not merged). The primary
     /// checkout's thread switches the canonical clones back to their refs.
     /// Refuses dirty worktrees and branches with commits not on the ref until
-    /// `--force` is set. Refuses while the thread's stack is running; run
+    /// `--force` is set. Work already on `origin/<ref>` counts as merged even
+    /// when the local ref is behind; `clean` fetches that ref to check. Refuses while the thread's stack is running; run
     /// `pot down` first.
     Clean {
         /// Thread to remove

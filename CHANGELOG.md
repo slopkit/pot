@@ -16,6 +16,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- `pot clean` accepts a thread whose work is already on `origin/<ref>` even
+  when the canonical clone's local ref is behind. It fetches that one ref
+  (`git fetch origin <ref>`, which moves no branch and rebases no thread)
+  before refusing, so a thread merged upstream no longer needs `pot pull` or
+  `--force`. The stack branch is checked the same way against
+  `origin/<default_branch>`.
 - Telemetry HTTPS runs on rustls with the ring provider and the operating
   system's trust store (slopkit-analytics 0.3.0), read from the system CA
   bundle or `SSL_CERT_FILE`. aws-lc is no longer built, and the static binary
