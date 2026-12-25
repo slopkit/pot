@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Added
 
 - Each release publishes pot's docs and `--help` as one snapshot in the package
@@ -275,6 +277,7 @@ The released artifact is now self-contained apart from `git` and Nix.
 - `pot status` no longer loses the thread name in JSON output.
 - Manifest parse errors exit 2 with the file name.
 
+[0.7.0]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.6.3...pot-v0.7.0
 [0.6.3]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.6.2...pot-v0.6.3
 [0.6.2]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.6.0...pot-v0.6.2
 [0.6.1]: https://gitlab.techtailors.net/slopkit/pot/-/compare/pot-v0.6.0...pot-v0.6.1
