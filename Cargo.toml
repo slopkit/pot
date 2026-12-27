@@ -25,3 +25,10 @@ tempfile = "3"
 # git-twig 0.6.0 does not compile for musl; see vendor/git-twig/POT-PATCH.md.
 [patch.crates-io]
 git-twig = { path = "vendor/git-twig" }
+
+# Full debug info is most of target/. Panics keep file and line for our own code.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
