@@ -1,5 +1,7 @@
 # pot
 
+[![AI:X, written by AI](https://img.shields.io/badge/AI-EXECUTE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://wito.dev/blog/my-ai-philosophy)
+
 pot gives each task its own branch, git worktrees and devenv environment across every repository in a stack.
 
 [![pot: one task, every repo](https://pot.slopkit.dev/og-image.png)](https://pot.slopkit.dev/)
