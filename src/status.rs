@@ -3,11 +3,13 @@
 
 use std::io::{self, Write};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
+use serde_json::Value;
 
 use crate::config::Manifest;
 use crate::exec::Runner;
 use crate::layout::Layout;
+use crate::pile;
 use crate::progress::Progress;
 use crate::thread::{self, Row};
 
@@ -15,18 +17,26 @@ use crate::thread::{self, Row};
 ///
 /// With no argument: the thread of the checkout pot runs in, or every thread
 /// from a primary checkout that holds none. `all` reports every thread.
+/// `landing` adds what Pile says about each thread's Pile Thread; nothing else
+/// here needs the network.
+#[allow(clippy::too_many_arguments)]
 pub fn status(
     m: &Manifest,
     layout: &Layout,
     thread: Option<&str>,
     all: bool,
+    landing: bool,
     json: bool,
     progress: &Progress,
     runner: &dyn Runner,
 ) -> Result<()> {
     let roots = thread::select(layout, thread, all)?;
 
-    let mut rows = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
+    // One for each row: what Pile says about its repo.
+    let mut on_pile: Vec<Option<Value>> = Vec::new();
+    let mut texts = String::new();
+    let mut unanswered = Vec::new();
     for root in roots {
         progress.info(format!("thread {}: reading worktree state", root.name));
         let thread_m = if root.path == m.root {
@@ -43,18 +53,48 @@ pub fn status(
                 }
             }
         };
-        rows.extend(thread::rows(&thread_m, root, progress, runner)?);
+        let own = thread::rows(&thread_m, root, progress, runner)?;
+        if landing {
+            let said = match pile::landing(&own, progress, runner) {
+                Ok(said) => said,
+                // The rows are still true without an answer, and so is the
+                // answer for other threads.
+                Err(err) => {
+                    progress.warn(format!("thread {}: {err:#}", root.name));
+                    unanswered.push(root.name.clone());
+                    None
+                }
+            };
+            match said {
+                Some(said) => {
+                    texts.push_str(&format!("\n{}: {}", root.name, said.text));
+                    on_pile.extend(said.rows);
+                }
+                None => on_pile.resize(on_pile.len() + own.len(), None),
+            }
+        }
+        rows.extend(own);
     }
 
     let mut out = io::stdout().lock();
     if json {
-        writeln!(out, "{}", serde_json::to_string(&rows)?)?;
-        out.flush()?;
-        return Ok(());
+        let mut array = serde_json::to_value(&rows)?;
+        // Without the option the rows are what they always were.
+        for (row, said) in array.as_array_mut().into_iter().flatten().zip(on_pile) {
+            row["pile"] = said.unwrap_or(Value::Null);
+        }
+        writeln!(out, "{array}")?;
+    } else {
+        write_table(&mut out, &rows)?;
+        write!(out, "{texts}")?;
+        if landing && texts.is_empty() && unanswered.is_empty() {
+            progress.info("no thread here is on the branch of a Pile Thread");
+        }
     }
-
-    write_table(&mut out, &rows)?;
     out.flush()?;
+    if !unanswered.is_empty() {
+        bail!("Pile gave no answer for: {}", unanswered.join(", "));
+    }
     Ok(())
 }
 

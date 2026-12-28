@@ -12,6 +12,7 @@ pub const WRITE_KEY: &str = "sk_6740c26539eaf391f80516df050c67942dfa337077a076b1
 /// never records.
 pub const KNOWN_PATHS: &[&str] = &[
     "up", "new", "migrate", "down", "status", "clean", "clone", "pull", "doctor", "ci", "ls",
+    "open",
 ];
 
 /// pot's telemetry settings.

@@ -528,6 +528,7 @@ pub enum ConfigError {
         base_ref: String,
     },
     PullNeedsTerminal,
+    NoThreadHere,
     LegacyLayout {
         threads: Vec<String>,
     },
@@ -608,6 +609,7 @@ impl std::fmt::Display for ConfigError {
             ConfigError::PullNeedsTerminal => {
                 write!(f, "`pot pull` with no argument needs a terminal on stdin")
             }
+            ConfigError::NoThreadHere => write!(f, "this checkout holds no thread"),
             ConfigError::LegacyLayout { threads } => write!(
                 f,
                 "threads in the old threads/<thread> layout: {}",
@@ -669,6 +671,9 @@ impl ConfigError {
             ),
             ConfigError::PullNeedsTerminal => {
                 Some("pass a profile, a profile and repo, or --all")
+            }
+            ConfigError::NoThreadHere => {
+                Some("name one (`pot ls` lists them), or run pot inside its checkout")
             }
             ConfigError::LegacyLayout { .. } => {
                 Some("run `pot migrate --dry-run`, then `pot migrate`, to give each thread its own checkout")

@@ -176,6 +176,12 @@ pub fn git_bin() -> String {
     std::env::var("POT_GIT").unwrap_or_else(|_| "git".to_string())
 }
 
+/// Pile's command line, for threads that belong to a Pile Thread: `POT_PILE`,
+/// else `pile`.
+pub fn pile_bin() -> String {
+    std::env::var("POT_PILE").unwrap_or_else(|_| "pile".to_string())
+}
+
 /// True when pot runs from a cram artifact, which bundles devenv. A missing
 /// bundled tool then points at the artifact, not at a package manager.
 pub fn cram_artifact() -> bool {

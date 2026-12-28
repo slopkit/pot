@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Threads can belong to a Thread on a [Pile](docs/guide.md#threads-on-pile)
+  server. `pot new <thread> --profile <p> --pile <Pile Thread>` checks one out
+  in every repo, with the commits it already has. `pot open` opens its page,
+  and `pot status --landing` adds what it waits for before it lands. These
+  need Pile's command line `pile`; everything else works as before without it.
+- A thread branch with the name of a Pile Thread starts from the commits the
+  server has, and plain `git push` works in its worktrees from the first time.
+- `pot doctor` and `pot pull` warn when a canonical clone's origin is another
+  repository than `pot.toml` names, as after a move to another server, and
+  print the command that fixes it.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

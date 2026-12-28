@@ -90,6 +90,7 @@ fn run(args: Args) -> Result<()> {
             thread,
             profile,
             branch,
+            pile,
             base,
             dry_run,
         } => pot::new::new(
@@ -98,6 +99,7 @@ fn run(args: Args) -> Result<()> {
             &thread,
             profile.as_deref(),
             branch.as_deref(),
+            pile.as_deref(),
             base.as_deref(),
             dry_run,
             &progress,
@@ -109,15 +111,24 @@ fn run(args: Args) -> Result<()> {
         Command::Down { profile, thread } => {
             pot::down::down(&m, &layout, &profile, thread.as_deref(), &progress, &runner)
         }
-        Command::Status { thread, all, json } => pot::status::status(
+        Command::Status {
+            thread,
+            all,
+            landing,
+            json,
+        } => pot::status::status(
             &m,
             &layout,
             thread.as_deref(),
             all,
+            landing,
             json,
             &progress,
             &runner,
         ),
+        Command::Open { thread } => {
+            pot::pile::open(&layout, thread.as_deref(), &progress, &runner, &exe)
+        }
         Command::Clean {
             thread,
             dry_run,

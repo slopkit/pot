@@ -105,9 +105,73 @@ pub fn origin_url_argv(git: &str, clone: &Path) -> Vec<String> {
     argv(git, clone, &["remote", "get-url", "origin"])
 }
 
+/// `git -C <clone> config --get remote.origin.url`: the address as it was
+/// written. `remote get-url` answers with the user's `insteadOf` rewrites
+/// applied, which says how git connects and not which repository is meant.
+pub fn origin_as_written_argv(git: &str, clone: &Path) -> Vec<String> {
+    argv(git, clone, &["config", "--get", "remote.origin.url"])
+}
+
 /// `git -C <clone> fetch --quiet origin <ref>`: refresh `origin/<ref>` only.
 pub fn fetch_origin_argv(git: &str, clone: &Path, reference: &str) -> Vec<String> {
     argv(git, clone, &["fetch", "--quiet", "origin", reference])
+}
+
+/// `git -C <clone> ls-remote --heads origin refs/heads/<branch>`: empty output
+/// when the server does not have the branch, a failure when it cannot be asked.
+pub fn remote_branch_argv(git: &str, clone: &Path, branch: &str) -> Vec<String> {
+    argv(
+        git,
+        clone,
+        &[
+            "ls-remote",
+            "--heads",
+            "origin",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+}
+
+/// `git -C <clone> fetch --quiet origin
+/// +refs/heads/<branch>:refs/remotes/origin/<branch>`
+pub fn fetch_branch_argv(git: &str, clone: &Path, branch: &str) -> Vec<String> {
+    argv(
+        git,
+        clone,
+        &[
+            "fetch",
+            "--quiet",
+            "origin",
+            &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+        ],
+    )
+}
+
+/// `git -C <clone> config branch.<branch>.remote origin`, and `.merge` with
+/// the branch of the same name. `branch --set-upstream-to` refuses a branch
+/// the server does not have yet.
+pub fn track_argv(git: &str, clone: &Path, branch: &str) -> [Vec<String>; 2] {
+    let set = |key: &str, value: &str| {
+        argv(
+            git,
+            clone,
+            &["config", &format!("branch.{branch}.{key}"), value],
+        )
+    };
+    [
+        set("remote", "origin"),
+        set("merge", &format!("refs/heads/{branch}")),
+    ]
+}
+
+/// `git -C <worktree> symbolic-ref --quiet --short HEAD`: the branch, or
+/// exit 1 on a detached HEAD.
+pub fn current_branch_argv(git: &str, worktree: &Path) -> Vec<String> {
+    argv(
+        git,
+        worktree,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )
 }
 
 /// `git -C <worktree> worktree move <from> <to>`

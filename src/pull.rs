@@ -33,6 +33,7 @@ use crate::config::{ConfigError, Manifest};
 use crate::exec::{self, Cmd, Output, Runner};
 use crate::git;
 use crate::layout::Layout;
+use crate::pile;
 use crate::plan;
 use crate::progress::Progress;
 use crate::thread;
@@ -422,6 +423,31 @@ fn detached_plan(
     Ok(Err(format!("its commit is on neither {branch} nor {base}")))
 }
 
+/// Say when a clone would be pulled from another repository than the manifest
+/// names, as after a move to another server. Only a warning: a clone may have
+/// another origin on purpose, such as a fork.
+fn warn_moved_origin(
+    m: &Manifest,
+    repo: &Selected,
+    git: &str,
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    let Some(entry) = m.repos.get(&repo.name) else {
+        return Ok(());
+    };
+    if let Some(origin) = pile::moved_origin(runner, git, &repo.clone, &entry.url)? {
+        progress.warn(format!(
+            "repo {}: pulling from {}, but pot.toml names {}; when the repo moved, run `{}`",
+            repo.name,
+            pile::without_login(&origin),
+            pile::without_login(&entry.url),
+            pile::set_origin_hint(git, &repo.clone, &entry.url)
+        ));
+    }
+    Ok(())
+}
+
 /// Phase 1: clone, check, fetch, and fast-forward each selected repo, in
 /// selection order, before any thread is replayed.
 fn move_pins(
@@ -463,6 +489,11 @@ fn move_pins(
             println!("{}", fetch.display());
             println!("{}", merge.display());
             continue;
+        }
+
+        // A clone made just now has the manifest's address.
+        if !created {
+            warn_moved_origin(m, repo, &git, progress, runner)?;
         }
 
         if created {

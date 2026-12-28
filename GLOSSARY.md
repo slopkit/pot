@@ -33,7 +33,7 @@ _Avoid_: Environment, config
 ### Threads
 
 **Thread**:
-One task: one branch in every repo of a profile, one worktree per repo, and its own running environment, all inside one thread root.
+One task: one branch in every repo of a profile, one worktree per repo, and its own running environment, all inside one thread root. When the work is a Pile Thread, pot's thread is the local checkout of it.
 _Avoid_: Workspace, session, task branch
 
 **Thread root**:
@@ -42,6 +42,10 @@ _Avoid_: Thread directory, thread worktree
 
 **Thread branch**:
 The branch a thread has checked out in every one of its repos; it identifies the thread inside each repo. The thread root's own branch may differ.
+
+**Pile Thread**:
+A Thread on a Pile server: the conversation, review and Checks of one piece of work. A thread belongs to one when its thread branch has the name Pile gave to the Pile Thread. Say "Pile Thread" in full, because "thread" alone is pot's own.
+_Avoid_: Remote thread, upstream thread, merge request
 
 **Seed thread**:
 A long-lived thread whose ignored files (dependencies, caches, local settings) are copied into new threads of a profile so they start warm.
@@ -59,6 +63,10 @@ A worktree with staged, modified, untracked, renamed, deleted or conflicted file
 **Merged**:
 A thread branch whose work is already on the repo's ref: merging it into the ref would change nothing, as after a squash merge.
 _Avoid_: Integrated, landed
+
+**Landing**:
+What Pile does to bring a Pile Thread's branches into the main branches. pot shows its state and never starts it. Merged is pot's own finding from git and needs no server.
+_Avoid_: Merge
 
 **Ahead**:
 The number of thread-branch commits whose work is not yet on the repo's ref in its canonical clone: the commits after the newest one that is already merged. Zero when the whole branch is merged.

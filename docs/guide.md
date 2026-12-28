@@ -116,14 +116,54 @@ $ pot up chat
 
 What each refusal means and how to clear it is in [docs/recipes/upgrade-pins.md](recipes/upgrade-pins.md).
 
+## Threads on Pile
+
+Pile is SlopKit's git server. Its Threads take the place of merge requests: a Thread holds the conversation, review and Checks of one piece of work. pot's thread is the local checkout of such a Pile Thread, with one branch in every repo.
+
+Install Pile's command line `pile` and sign in once. `pile login` also tells git how to sign in to that server, so `pot clone`, `pot pull` and `git push` need nothing more.
+
+```console
+$ pile login https://pile.example.com
+$ pile thread start "The basket shows the wrong total" --project shop --all-repos
+$ pot new basket --profile shop --pile 1f0c33a2
+```
+
+`--pile` takes what `pile` takes: the id, the end of the id, the page's address, or the branch. pot uses that Thread's branch in every repo of the profile. Where the server already has the branch, the worktree starts from those commits; elsewhere it starts from the repo's `ref`. If a server does not answer, pot stops instead of starting without those commits.
+
+Work, commit and push as usual. A plain `git push` goes to the Pile Thread, and Pile adds a repo to the Thread when you push the branch there for the first time.
+
+```console
+$ pot open                # the Pile Thread's page
+$ pot status --landing    # what it waits for before it lands
+```
+
+`pot status --landing` prints the usual table, then the Pile Thread's title, state and address, and what stands in the way of Landing. With `--json`, each row has one more key, `pile`: the page, title and state, the commit that was `pushed` and the one that `landed` for this repo, and `landing` as Pile's API gives it. It is `null` for a repo that is not on that server. Without `--landing`, `pot status` asks no server.
+
+pot shows Landing and does not start it: run `pile thread land` in any worktree of the thread. When it has landed, `pot clean basket` removes the thread, as after a merge request.
+
+`pot pull` rebases thread branches. If you had pushed one, the next push needs `git push --force-with-lease`. To avoid that, merge the default branch into the thread's branch instead.
+
+pot runs `pile` in the thread's worktrees; set `POT_PILE` to use another program. pot keeps no record of its own: the branch name `thread/<title>-<id>` says which Pile Thread it is. A thread on any other branch works as before.
+
+### Move one repo to another server
+
+The repos of a stack can be on different servers, so a stack can move to Pile one repo at a time:
+
+1. Finish the open merge requests of the repo, then push its branches and tags to the new server.
+2. Change its `url` in `pot.toml`.
+3. Run `pot doctor`. A canonical clone keeps the address it was made from, so doctor prints the `git remote set-url` command that points it, and every worktree of it, at the new one. Until then `pot pull` warns that it still pulls from the old server.
+
+A thread can have repos on both servers. Its branch has the same name everywhere. On the repos that have not moved, push it and open a merge request there as before; `pot clean` waits until every repo's work is merged.
+
 ## Commands
 
 | Command | Action |
 | --- | --- |
 | `pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]` | Clone missing repos, create or reuse the thread's worktrees, seed them from `copy_ignored_from` when set, and start devenv. |
-| `pot new <thread> [--profile <p>] [--branch <b>] [--base <ref>] [--dry-run]` | Add the thread's checkout of the stack at `<threads_dir>/<thread>`; with `--profile`, also its repo worktrees. Prints the path. |
+| `pot new <thread> [--profile <p>] [--branch <b> \| --pile <Pile Thread>] [--base <ref>] [--dry-run]` | Add the thread's checkout of the stack at `<threads_dir>/<thread>`; with `--profile`, also its repo worktrees, and with `--pile` on that Pile Thread's branch. Prints the path. |
 | `pot down <profile> [--thread <t>]` | Stop the thread's devenv process manager and keep its worktrees. |
-| `pot status [<thread> \| --all] [--json]` | Print one row per repo: thread, repo, branch, state, ahead (commits whose work is not on the repo's ref yet; 0 once merged), path. `--json` emits an array with the same rows. |
+| `pot status [<thread> \| --all] [--landing] [--json]` | Print one row per repo: thread, repo, branch, state, ahead (commits whose work is not on the repo's ref yet; 0 once merged), path. `--json` emits an array with the same rows. `--landing` also asks Pile what the Pile Thread waits for; see [Threads on Pile](#threads-on-pile). |
+| `pot open [<thread>]` | Print the address of the thread's Pile Thread, and open it in the browser when run in a terminal. |
 | `pot clean <thread> [--dry-run] [--force]` | Remove the thread's worktrees and branches, then its checkout and its stack branch (kept when not merged). The primary checkout's thread switches the clones back to their refs. Refuses dirty worktrees, commits not on the repo's ref, and a running stack; `--force` overrides the first two. A branch whose work is already on the ref, including through a squash merge, counts as merged. |
 | `pot clone <profile> [--dry-run]` | Create the profile's missing canonical clones. |
 | `pot pull [<profile> [<repo>]] [--all] [--dry-run]` | Fast-forward the selected canonical clones to `origin/<ref>`, then rebase every thread worktree that lists those repos. No argument opens the picker; `<profile>` uses profile order and `--all` uses repo-name order. A clone on a thread branch moves its ref without a checkout. Refuses dirty or mid-rebase worktrees, a dirty canonical clone on its ref, a detached clone, and a local ref with commits not on its origin. A detached thread worktree goes back to the thread's branch when it is clean and its commit is on that branch or on the repo's ref; otherwise its thread is skipped with a warning. |
@@ -161,6 +201,7 @@ Both threads use the same profile but have separate checkouts, so each has its o
 
 - `git` 2.38 or newer (`pot clean` and `pot status` use `git merge-tree --write-tree`)
 - Linux or WSL2. macOS should work but is untested. Native Windows is not supported; run pot inside WSL2, with the stack on the Linux filesystem rather than under `/mnt/c`.
+- `pile`, only for `pot new --pile`, `pot open` and `pot status --landing`. It is not in the released artifact.
 - The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs devenv 2.4 or newer on `PATH`.
 
 The released `pot` artifact is a cram binary that carries `pot` (with git-twig linked in) and devenv 2.4 or newer. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
