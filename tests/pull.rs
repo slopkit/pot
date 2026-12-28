@@ -12,6 +12,13 @@ use helpers::Stack;
 use pot::pull::{PickError, Picker, PickerStep};
 
 /// A literal git argv, mirroring the builders in `src/argv.rs`.
+fn origin(git: &str, path: &Path) -> Vec<String> {
+    let path = path.display().to_string();
+    [git, "-C", &path, "config", "--get", "remote.origin.url"]
+        .map(str::to_string)
+        .to_vec()
+}
+
 fn head(git: &str, path: &Path) -> Vec<String> {
     vec![
         git.into(),
@@ -185,6 +192,7 @@ fn pull_moves_the_pins_in_profile_order_then_replays_the_thread() {
         expected.push(status(&git, &worktree(&stack, "chat", name)));
     }
     for name in ["rig", "ui"] {
+        expected.push(origin(&git, &repo(&stack, name)));
         expected.push(head(&git, &repo(&stack, name)));
         expected.push(status(&git, &repo(&stack, name)));
         expected.push(fetch(&git, &repo(&stack, name), "origin", "main"));
@@ -964,6 +972,7 @@ fn a_canonical_clone_on_a_thread_branch_moves_its_ref_without_a_checkout() {
     assert_eq!(
         clone_calls,
         vec![
+            origin(&git, &clone),
             head(&git, &clone),
             fetch(&git, &clone, "origin", "main"),
             rev_count(&git, &clone, "origin/main..main"),

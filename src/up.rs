@@ -14,6 +14,7 @@ use crate::git;
 use crate::inputs;
 use crate::layout::{Layout, Root};
 use crate::new;
+use crate::pile;
 use crate::plan::{self, ThreadPlan, Worktree};
 use crate::progress::Progress;
 use crate::seed;
@@ -341,14 +342,24 @@ pub(crate) fn materialize(
                 Ok(exists) => !exists,
                 Err(err) => return Err(spawn_failure(&exists, &err, &materialized)),
             };
-            let base = if create {
-                match git::resolve_base(runner, &git_bin, &worktree.clone, &worktree.base) {
-                    Ok(base) => base,
-                    Err(err) => return Err(spawn_failure(&exists, &err, &materialized)),
+            let start = if create {
+                match pile::start(
+                    runner,
+                    &git_bin,
+                    &worktree.clone,
+                    &plan.branch,
+                    &worktree.base,
+                ) {
+                    Ok(start) => Some(start),
+                    // It names the command itself.
+                    Err(err) => bail!("{err:#}\n{}", made(&materialized)),
                 }
             } else {
-                worktree.base.clone()
+                None
             };
+            let base = start
+                .as_ref()
+                .map_or(worktree.base.clone(), |start| start.from.clone());
             let cmd = create_cmd(
                 backend,
                 &git_bin,
@@ -360,14 +371,26 @@ pub(crate) fn materialize(
             );
 
             if dry_run {
+                if let Some(fetch) = start.as_ref().and_then(|start| start.fetch.as_ref()) {
+                    println!("{}", fetch.display());
+                }
                 println!("{}", exec::shell_join(&cmd.argv));
                 continue;
             }
 
+            if let Some(start) = &start {
+                fetch_start(start, &worktree.repo, &materialized, progress, runner)?;
+            }
             progress.info(if create {
                 format!(
                     "repo {}: creating {} from {}",
-                    worktree.repo, plan.branch, worktree.base
+                    worktree.repo,
+                    plan.branch,
+                    // The manifest's own word for its ref reads better.
+                    match &start {
+                        Some(start) if start.fetch.is_some() => "the commits it has on its server",
+                        _ => &worktree.base,
+                    }
                 )
             } else {
                 format!("repo {}: checking out {}", worktree.repo, plan.branch)
@@ -403,6 +426,9 @@ pub(crate) fn materialize(
                 ));
             }
 
+            if start.is_some_and(|start| start.track) {
+                pile::track(runner, &git_bin, &worktree.clone, &plan.branch)?;
+            }
             materialized.push(worktree);
             println!("{} -> {}", worktree.repo, worktree.path.display());
         }
@@ -477,11 +503,12 @@ fn switch_clones(
         }
 
         let create = !git::branch_exists(runner, git_bin, &worktree.clone, &plan.branch)?;
-        let base = if create {
-            Some(git::resolve_base(
+        let start = if create {
+            Some(pile::start(
                 runner,
                 git_bin,
                 &worktree.clone,
+                &plan.branch,
                 &worktree.base,
             )?)
         } else {
@@ -491,11 +518,17 @@ fn switch_clones(
             git_bin,
             &worktree.clone,
             &plan.branch,
-            base.as_deref(),
+            start.as_ref().map(|start| start.from.as_str()),
         ));
         if dry_run {
+            if let Some(fetch) = start.as_ref().and_then(|start| start.fetch.as_ref()) {
+                println!("{}", fetch.display());
+            }
             println!("{}", cmd.display());
             continue;
+        }
+        if let Some(start) = &start {
+            fetch_start(start, &worktree.repo, &materialized, progress, runner)?;
         }
         progress.info(format!(
             "repo {}: switching the canonical clone to {}",
@@ -505,8 +538,29 @@ fn switch_clones(
         if !output.success() {
             return Err(failure(&cmd, &output, &materialized));
         }
+        if start.is_some_and(|start| start.track) {
+            pile::track(runner, git_bin, &worktree.clone, &plan.branch)?;
+        }
         materialized.push(worktree);
         println!("{} -> {}", worktree.repo, worktree.path.display());
+    }
+    Ok(())
+}
+
+/// Fetch the thread branch when its server already has it.
+fn fetch_start(
+    start: &pile::Start,
+    repo: &str,
+    materialized: &[&Worktree],
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    let Some(fetch) = &start.fetch else {
+        return Ok(());
+    };
+    let output = progress.run(runner, fetch, format!("repo {repo}: git fetch"))?;
+    if !output.success() {
+        return Err(failure(fetch, &output, materialized));
     }
     Ok(())
 }
@@ -754,6 +808,11 @@ fn spawn_failure(cmd: &Cmd, err: &anyhow::Error, materialized: &[&Worktree]) -> 
 
 /// The failure report: the command, the reason, and which repos exist.
 fn detail_failure(cmd: &Cmd, materialized: &[&Worktree], detail: String) -> anyhow::Error {
+    anyhow::anyhow!("`{}` {}\n{}", cmd.display(), detail, made(materialized))
+}
+
+/// Which repos exist, for the end of a failure report.
+fn made(materialized: &[&Worktree]) -> String {
     let mut report = String::new();
     for worktree in materialized {
         report.push_str(&format!(
@@ -765,6 +824,5 @@ fn detail_failure(cmd: &Cmd, materialized: &[&Worktree], detail: String) -> anyh
     if report.is_empty() {
         report.push_str("materialized: none\n");
     }
-
-    anyhow::anyhow!("`{}` {}\n{}", cmd.display(), detail, report)
+    report
 }

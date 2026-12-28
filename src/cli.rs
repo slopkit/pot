@@ -62,6 +62,16 @@ pub enum Command {
         /// Branch for the repo worktrees. Default: `stack/<THREAD>`
         #[arg(long, requires = "profile")]
         branch: Option<String>,
+        /// Check out this Pile Thread: its id, the end of its id, its address
+        /// or its branch. Uses its branch in every repo, with the commits it
+        /// already has. Needs Pile's command line `pile`, signed in
+        #[arg(
+            long,
+            value_name = "PILE_THREAD",
+            requires = "profile",
+            conflicts_with = "branch"
+        )]
+        pile: Option<String>,
         /// Ref the repo branches start from. Default: each repo's `ref`
         #[arg(long, requires = "profile")]
         base: Option<String>,
@@ -110,9 +120,22 @@ pub enum Command {
         /// Report every thread
         #[arg(long)]
         all: bool,
+        /// Also ask Pile what the thread's Pile Thread waits for before it
+        /// lands. Needs Pile's command line `pile`, signed in, and the network
+        #[arg(long)]
+        landing: bool,
         /// Emit one JSON array. Each row includes `thread`
         #[arg(long)]
         json: bool,
+    },
+    /// Open the thread's page on its Pile server
+    ///
+    /// Prints the address of the Pile Thread that the thread's branch belongs
+    /// to, and opens it in the browser when run in a terminal. Needs Pile's
+    /// command line `pile`, signed in.
+    Open {
+        /// Thread to open. Default: the thread of the checkout pot runs in
+        thread: Option<String>,
     },
     /// Remove a thread's worktrees, branches, and checkout
     ///

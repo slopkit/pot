@@ -13,6 +13,7 @@ pub mod layout;
 pub mod ls;
 pub mod migrate;
 pub mod new;
+pub mod pile;
 pub mod plan;
 pub mod progress;
 pub mod pull;

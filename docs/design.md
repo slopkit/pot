@@ -19,7 +19,8 @@ and a thread.
 | manifest, thread layout, override assembly, thread worktrees, seed copy | **pot** |
 
 pot writes no git objects or refs itself and evaluates no Nix. It is a small,
-testable orchestrator with two subprocess boundaries: git and devenv. It owns
+testable orchestrator with two subprocess boundaries: git and devenv. A third,
+`pile`, is optional and only asked. pot owns
 the thread worktrees through git's porcelain commands (see
 [ADR 0001](adr/0001-pot-owns-worktrees-through-git.md)).
 
@@ -86,6 +87,20 @@ the thread worktrees through git's porcelain commands (see
     is already merged, and is 0 for a merged branch, so `clean` needs no
     `--force` after an MR lands.
 
+11. **The branch is the link to a Pile Thread.** Pile names a Thread's branch
+    `thread/<title>-<8 or 12 hex digits of its id>` and takes a push of that
+    name into the Thread, also from a repository it did not have. pot uses one
+    branch in every repo (invariant 1), so it stores no link. A new thread
+    branch of that form starts from the server's commits when it has any, and a
+    server that cannot be asked is an error: starting from the ref would leave
+    out somebody's work without a word. No other branch causes a network call.
+12. **pot does not speak to a Pile server.** It runs the `pile` program in a
+    worktree, which finds server and repository from the remote and holds the
+    sign-in. pot has no token, no address and no HTTP client for it, and starts
+    no Landing. In a stack with repos on several servers pot asks from each
+    worktree until one knows the Thread: exit 2 (nothing to go by) and exit 4
+    (not found) mean the next one, everything else is reported.
+
 ## Manifest
 
 `pot.toml` at the stack root.
@@ -142,9 +157,10 @@ copy_exclude = ["target/"]    # optional: gitignore patterns never copied
 
 ```
 pot up <profile> [--thread <t>] [--branch <b>] [--base <ref>] [--dry-run]
-pot new <thread> [--profile <p> [--branch <b>] [--base <ref>]] [--dry-run]
+pot new <thread> [--profile <p> [--branch <b> | --pile <Pile Thread>] [--base <ref>]] [--dry-run]
 pot down <profile> [--thread <t>]
-pot status [<thread> | --all] [--json]
+pot status [<thread> | --all] [--landing] [--json]
+pot open [<thread>]
 pot clean <thread> [--dry-run] [--force]
 pot migrate [--keep <thread>] [--dry-run]
 pot clone <profile> [--dry-run]
@@ -167,7 +183,9 @@ pot ls
 - `new` adds a stack worktree at `<threads_dir>/<thread>` on `stack/<thread>`
   from the primary checkout's `HEAD`, then, with `--profile`, the profile's
   repo worktrees and seed copy, without starting devenv. It prints the new
-  root's path and refuses a name any checkout already has.
+  root's path and refuses a name any checkout already has. `--pile` asks `pile`
+  for the Pile Thread's branch before anything but missing canonical clones is
+  created, so a wrong id leaves no checkout behind.
 - `down` runs `devenv --from path:<profile> down` in the thread's project
   directory; worktrees stay. The default thread is the current checkout's.
 - `status` prints one row per repo: thread, repo, branch, dirty, ahead, path.
@@ -175,7 +193,12 @@ pot ls
   files, or a submodule with changes; ignored files never count.
   `--json` emits the same data as an array. With no argument, it reports the
   current checkout's thread, or every thread from a primary checkout that
-  holds none. `--all` reports every thread.
+  holds none. `--all` reports every thread. `--landing` asks `pile` about each
+  thread on a Pile Thread's branch: text after the table, or a `pile` key in
+  each JSON row (`null` for a repo that is not on that server). An answer that
+  does not come is a warning and exit 1, after the rows.
+- `open` runs `pile thread open` for the thread's branch. Exit 1 when no repo is
+  on the branch of a Pile Thread, 2 in a checkout that holds no thread.
 - `clean` removes a thread. In a thread root it removes the repo worktrees and
   branches, then the root itself (`git worktree remove`), then the root's stack
   branch when that is merged into `default_branch` or its origin (kept with a note
@@ -255,9 +278,12 @@ Git, once per repo whose `clone` path is missing:
 git clone <url> <clone>
 ```
 
-Git, `pull` only. Read-only checks first, then the ref moves:
+Git, `pull` only. Read-only checks first, then the ref moves. The first call is
+only for a clone that existed: an origin that is another repository than the
+manifest's `url` (compared by host and path) is a warning, in `doctor` too:
 
 ```
+git -C <clone> config --get remote.origin.url
 git -C <clone> rev-parse --abbrev-ref HEAD
 git -C <clone> status --porcelain
 git -C <clone> rev-list --count origin/<ref>..<ref>
@@ -315,6 +341,17 @@ git -C <clone> show-ref --verify --quiet refs/heads/<branch>
 git -C <clone> show-ref --verify --quiet refs/heads/<base>   # else refs/remotes/origin/<base>
 git -C <clone> worktree add -b <branch> <worktree> <base>     # new branch
 git -C <clone> worktree add <worktree> <branch>               # existing branch
+```
+
+For a new branch with the name of a Pile Thread, in a clone that has an origin,
+pot asks for the server's branch first and starts from it when there is one:
+
+```
+git -C <clone> remote get-url origin
+git -C <clone> ls-remote --heads origin refs/heads/<branch>
+git -C <clone> fetch --quiet origin +refs/heads/<branch>:refs/remotes/origin/<branch>
+git -C <clone> config branch.<branch>.remote origin
+git -C <clone> config branch.<branch>.merge refs/heads/<branch>   # so `git push` needs no names
 ```
 
 A worktree already registered at the planned path on the thread branch is
@@ -382,6 +419,15 @@ devenv --from path:<profile> -o <repo> path:<worktree> … up
 devenv --from path:<profile> down
 ```
 
+pile, from a worktree or, for `pot new --pile`, a canonical clone:
+
+```
+pile thread show --json -- <Pile Thread>           # new --pile, status --landing
+pile thread open [--print] -- <branch>             # open, status --landing
+pile thread land --status [--json] -- <branch>     # status --landing
+pile repo list --json                              # status --landing
+```
+
 Verification mode, from `devenv_dir`:
 
 ```
@@ -394,7 +440,7 @@ are still used by `ci` and `doctor`. Any other relative input in a profile
 must be absolute or live under the thread project.
 
 Executable overrides for tests: `POT_DEVENV` (default `devenv`), `POT_GIT`
-(default `git`), `POT_TWIG` (default `pot __twig`), `POT_ROOT` (default: walk
+(default `git`), `POT_PILE` (default `pile`), `POT_TWIG` (default `pot __twig`), `POT_ROOT` (default: walk
 up from cwd for `pot.toml`).
 
 The released artifact is a cram binary built from `.#cram`, which carries
@@ -464,6 +510,7 @@ machine-readable output clean.
 ## Non-goals
 
 - No Nix evaluation, no flake parsing.
-- No forge operations (MRs, pipelines) in v1.
+- No forge operations (MRs, pipelines, starting a Landing). pot only shows what
+  Pile says about a thread.
 - No multi-machine state, no daemon.
 - No cross-repo merge, ever: integration is per-repo MRs.

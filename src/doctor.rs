@@ -13,6 +13,7 @@ use crate::clone::is_git_checkout;
 use crate::config::Manifest;
 use crate::exec::{self, Cmd, Runner};
 use crate::layout::Layout;
+use crate::pile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -155,10 +156,24 @@ pub fn doctor(m: &Manifest, layout: &Layout, json: bool, runner: &dyn Runner) ->
     }
     for (repo, entry) in &m.repos {
         if is_git_checkout(&entry.clone) {
-            checks.push(Check::ok(
-                format!("repo {repo}"),
-                entry.clone.display().to_string(),
-            ));
+            let git_bin = exec::git_bin();
+            checks.push(
+                match pile::moved_origin(runner, &git_bin, &entry.clone, &entry.url) {
+                    Ok(Some(origin)) => Check {
+                        name: format!("repo {repo}"),
+                        status: Status::Warn,
+                        detail: format!(
+                            "{} still uses {}, but pot.toml names {}; when the repo moved, run `{}`",
+                            entry.clone.display(),
+                            pile::without_login(&origin),
+                            pile::without_login(&entry.url),
+                            pile::set_origin_hint(&git_bin, &entry.clone, &entry.url)
+                        ),
+                    },
+                    // A missing git has its own check above.
+                    _ => Check::ok(format!("repo {repo}"), entry.clone.display().to_string()),
+                },
+            );
         } else {
             let profile = profiles_for
                 .get(repo.as_str())

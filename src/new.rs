@@ -26,6 +26,7 @@ pub fn new(
     name: &str,
     profile: Option<&str>,
     branch: Option<&str>,
+    pile: Option<&str>,
     base: Option<&str>,
     dry_run: bool,
     progress: &Progress,
@@ -46,6 +47,14 @@ pub fn new(
     if let Some(profile) = profile {
         m.profile(profile)?;
     }
+    // Before anything is created: a wrong id must leave nothing behind.
+    let of_pile = match (pile, profile) {
+        (Some(pile), Some(profile)) => Some(crate::pile::branch_of(
+            m, profile, pile, dry_run, progress, runner,
+        )?),
+        _ => None,
+    };
+    let branch = of_pile.as_deref().or(branch);
     let root = create_root(m, layout, name, dry_run, progress, runner)?;
     if let Some(profile) = profile {
         let thread_m = if dry_run {

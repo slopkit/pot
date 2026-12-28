@@ -46,6 +46,7 @@ devenv gives the second thread the next free ports. `pot status` prints one row 
 
 - [Run the three-repo demo](https://pot.slopkit.dev/start/): the walkthrough above, step by step.
 - [docs/guide.md](docs/guide.md): the manifest, every command, requirements and building from source.
+- [Threads on Pile](docs/guide.md#threads-on-pile): check out a Pile Thread in every repo, and see what it waits for before it lands.
 - [docs/design.md](docs/design.md): invariants, subprocess calls and non-goals.
 - [docs/comparison.md](docs/comparison.md): pot next to monorepos, Compose, microVMs and remote dev environments.
 - [CHANGELOG.md](CHANGELOG.md)
