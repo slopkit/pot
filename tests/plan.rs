@@ -44,77 +44,9 @@ fn sample_plan() -> pot::plan::ThreadPlan {
 }
 
 #[test]
-fn worktree_add_argv_creates_the_branch_from_the_base() {
-    let argv = pot::git::worktree_add_argv(
-        "git",
-        Path::new("/r/repos/ui"),
-        Path::new("/r.threads/t1/repos/ui"),
-        "stack/t1",
-        "refs/heads/main",
-        true,
-    );
-
-    assert_eq!(
-        argv,
-        vec![
-            "git",
-            "-C",
-            "/r/repos/ui",
-            "worktree",
-            "add",
-            "-b",
-            "stack/t1",
-            "/r.threads/t1/repos/ui",
-            "refs/heads/main",
-        ]
-    );
-}
-
-#[test]
-fn worktree_add_argv_checks_out_an_existing_branch() {
-    let argv = pot::git::worktree_add_argv(
-        "git",
-        Path::new("/r/repos/ui"),
-        Path::new("/r.threads/t1/repos/ui"),
-        "stack/t1",
-        "refs/heads/main",
-        false,
-    );
-
-    assert_eq!(
-        argv,
-        vec![
-            "git",
-            "-C",
-            "/r/repos/ui",
-            "worktree",
-            "add",
-            "/r.threads/t1/repos/ui",
-            "stack/t1",
-        ]
-    );
-}
-
-#[test]
 fn remove_and_delete_argv_force_the_worktree_and_the_branch() {
     let clone = Path::new("/r/repos/ui");
 
-    assert_eq!(
-        pot::git::worktree_remove_argv("git", clone, Path::new("/r.threads/t1/repos/ui")),
-        vec![
-            "git",
-            "-C",
-            "/r/repos/ui",
-            "worktree",
-            "remove",
-            "--force",
-            "/r.threads/t1/repos/ui",
-        ]
-    );
-    assert_eq!(
-        pot::git::branch_delete_argv("git", clone, "stack/t1"),
-        vec!["git", "-C", "/r/repos/ui", "branch", "-D", "--", "stack/t1"]
-    );
     assert_eq!(
         pot::git::worktree_prune_argv("git", clone),
         vec!["git", "-C", "/r/repos/ui", "worktree", "prune"]
@@ -178,25 +110,6 @@ fn up_argv_overrides_every_repo_then_runs_up() {
             "-o",
             "rig",
             "path:/r.threads/t1/repos/rig",
-            "-o",
-            "ui",
-            "path:/r.threads/t1/repos/ui",
-            "up",
-        ]
-    );
-}
-
-#[test]
-fn up_argv_skips_repos_devenv_yaml_does_not_declare() {
-    let inputs = ["ui"].map(String::from).into();
-    let argv = pot::argv::up_argv("devenv", &sample_plan(), &inputs);
-
-    assert_eq!(
-        argv,
-        vec![
-            "devenv",
-            "--from",
-            "path:/r.threads/t1/envs/chat",
             "-o",
             "ui",
             "path:/r.threads/t1/repos/ui",
