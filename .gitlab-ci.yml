@@ -54,6 +54,8 @@ include:
 
 test:
   stage: test
+  # Starts with protector:check instead of waiting for it.
+  needs: []
   script:
     - set -euo pipefail
     - nix develop -c cargo test --locked
@@ -62,6 +64,7 @@ test:
 
 build:
   stage: build
+  needs: []
   script:
     - set -euo pipefail
     - nix build .#default
