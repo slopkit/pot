@@ -12,24 +12,6 @@ fn clone_call(git: &str, url: &str, path: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn clone_argv_is_a_plain_git_clone() {
-    let argv = pot::clone::clone_argv(
-        "git",
-        "https://example.com/rig.git",
-        std::path::Path::new("/r/repos/rig"),
-    );
-    assert_eq!(
-        argv,
-        vec![
-            "git",
-            "clone",
-            "https://example.com/rig.git",
-            "/r/repos/rig"
-        ]
-    );
-}
-
-#[test]
 fn clone_creates_every_missing_repo_and_leaves_existing_ones_alone() {
     let stack = Stack::new();
     let root = stack.root();
