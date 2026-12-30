@@ -85,7 +85,6 @@ done
 
 RAW=""
 UP_PID=""
-UP_PEAK=0
 STARTED_THREADS=()
 CLEANED_THREADS=()
 
@@ -97,7 +96,6 @@ die() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 emit() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >>"$RAW"; }
 
 du_b() { [ -e "$1" ] || { printf 0; return; }; du -sb "$1" 2>/dev/null | cut -f1; }
-du_h() { [ -e "$1" ] || { printf '0 B'; return; }; du -sh "$1" 2>/dev/null | cut -f1; }
 avail_b() { df -B1 --output=avail "$1" | tail -1 | tr -d ' '; }
 mem_kb() { awk -v k="$1" '/^[A-Za-z]+:/ { gsub(":", "", $1); if ($1 == k) print $2 }' /proc/meminfo; }
 

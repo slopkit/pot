@@ -1,15 +1,7 @@
 mod helpers;
 
-use helpers::Stack;
+use helpers::{stderr, stdout, Stack, ONE_REPO};
 use serde_json::Value;
-
-fn stdout(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn stderr(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
 
 /// `pot status <thread> --json`, parsed; panics unless it exits 0.
 fn rows(stack: &Stack, thread: &str) -> Vec<Value> {
@@ -297,17 +289,6 @@ fn ahead_is_measured_against_the_manifest_ref_not_main() {
     assert_eq!(row(&rows, "rig")["ahead"], 0, "{rows:?}");
     assert_eq!(row(&rows, "rig")["behind"], 0, "{rows:?}");
 }
-
-const ONE_REPO: &str = r#"
-[stack]
-default_branch = "main"
-
-[repos.rig]
-url = "git@example.com:rig.git"
-
-[profiles.chat]
-repos = ["rig"]
-"#;
 
 const DEVELOP_REF: &str = r#"
 [stack]

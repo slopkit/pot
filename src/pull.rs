@@ -30,7 +30,7 @@ use anyhow::{bail, Result};
 use crate::argv;
 use crate::clone;
 use crate::config::{ConfigError, Manifest};
-use crate::exec::{self, Cmd, Output, Runner};
+use crate::exec::{self, stderr_tail, Cmd, Output, Runner};
 use crate::git;
 use crate::layout::Layout;
 use crate::pile;
@@ -559,21 +559,7 @@ fn move_pins(
         if dry_run {
             // No fetch, so the local-commit check reads the last fetched
             // origin. It still fails where the real run would.
-            let ahead = rev_count(
-                &repo.clone,
-                &format!("origin/{}..{}", repo.base_ref, repo.base_ref),
-                progress,
-                runner,
-            )?;
-            if ahead > 0 {
-                bail!(
-                    "repo {}: {ahead} commit(s) on {} are not on origin/{}; nothing pulled for it\nhint: move them into a thread, or reset the canonical clone deliberately\n{}",
-                    repo.name,
-                    repo.base_ref,
-                    repo.base_ref,
-                    already(&moved),
-                );
-            }
+            refuse_ahead(repo, &moved, progress, runner)?;
             println!("{}", fetch.display());
             println!("{}", merge.display());
             continue;
@@ -596,21 +582,7 @@ fn move_pins(
             );
         }
 
-        let ahead = rev_count(
-            &repo.clone,
-            &format!("origin/{}..{}", repo.base_ref, repo.base_ref),
-            progress,
-            runner,
-        )?;
-        if ahead > 0 {
-            bail!(
-                "repo {}: {ahead} commit(s) on {} are not on origin/{}; nothing pulled for it\nhint: move them into a thread, or reset the canonical clone deliberately\n{}",
-                repo.name,
-                repo.base_ref,
-                repo.base_ref,
-                already(&moved),
-            );
-        }
+        refuse_ahead(repo, &moved, progress, runner)?;
 
         let behind = rev_count(
             &repo.clone,
@@ -810,11 +782,7 @@ fn is_clean(path: &Path, progress: &Progress, runner: &dyn Runner) -> Result<boo
 
 /// The commit count in a `git rev-list --count <range>` result.
 fn rev_count(clone: &Path, range: &str, progress: &Progress, runner: &dyn Runner) -> Result<u64> {
-    let cmd = Cmd::new(argv::git_rev_list_count_argv(
-        &exec::git_bin(),
-        clone,
-        range,
-    ));
+    let cmd = Cmd::new(git::count_argv(&exec::git_bin(), clone, range));
     let stdout = read_only(
         progress,
         runner,
@@ -879,13 +847,29 @@ fn read_only(progress: &Progress, runner: &dyn Runner, cmd: &Cmd, label: String)
     Ok(output.stdout)
 }
 
-fn stderr_tail(output: &Output) -> String {
-    let tail = output.stderr_tail(20);
-    if tail.trim().is_empty() {
-        "<no stderr>".to_string()
-    } else {
-        tail
+/// Fails when the canonical clone has commits that its origin lacks.
+fn refuse_ahead(
+    repo: &Selected,
+    moved: &[String],
+    progress: &Progress,
+    runner: &dyn Runner,
+) -> Result<()> {
+    let ahead = rev_count(
+        &repo.clone,
+        &format!("origin/{}..{}", repo.base_ref, repo.base_ref),
+        progress,
+        runner,
+    )?;
+    if ahead > 0 {
+        bail!(
+            "repo {}: {ahead} commit(s) on {} are not on origin/{}; nothing pulled for it\nhint: move them into a thread, or reset the canonical clone deliberately\n{}",
+            repo.name,
+            repo.base_ref,
+            repo.base_ref,
+            already(moved),
+        );
     }
+    Ok(())
 }
 
 /// What phase 1 already moved, for a failure report.

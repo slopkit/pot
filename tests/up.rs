@@ -1,23 +1,11 @@
 mod helpers;
 
-use helpers::Stack;
+use helpers::{stderr, stdout, Stack, ONE_REPO};
 use pot::exec::shell_join;
-
-fn line(argv: &[String]) -> String {
-    shell_join(argv)
-}
-
-fn stdout(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn stderr(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
 
 /// `git -C <clone> worktree add -b <branch> <path> <base>`
 fn add_new(stack: &Stack, repo: &str, thread: &str, branch: &str, base: &str) -> String {
-    line(&[
+    shell_join(&[
         "git".to_string(),
         "-C".to_string(),
         stack.clone_dir(repo).display().to_string(),
@@ -32,7 +20,7 @@ fn add_new(stack: &Stack, repo: &str, thread: &str, branch: &str, base: &str) ->
 
 /// `git -C <stack> worktree add -b stack/<thread> <threads_dir>/<thread> HEAD`
 fn add_root(stack: &Stack, thread: &str) -> String {
-    line(&[
+    shell_join(&[
         "git".to_string(),
         "-C".to_string(),
         stack.root().display().to_string(),
@@ -47,7 +35,7 @@ fn add_root(stack: &Stack, thread: &str) -> String {
 
 /// The devenv line `pot up` ends with for the default two-repo profile.
 fn devenv_line(stack: &Stack, thread: &str) -> String {
-    line(&[
+    shell_join(&[
         stack.devenv.display().to_string(),
         "--from".to_string(),
         format!(
@@ -128,7 +116,7 @@ fn up_creates_each_worktree_on_the_thread_branch_then_execs_devenv() {
     }
     let calls = stack.calls();
     assert_eq!(calls.len(), 1, "only devenv is faked: {calls:?}");
-    assert_eq!(line(&calls[0].argv), devenv_line(&stack, "chat"));
+    assert_eq!(shell_join(&calls[0].argv), devenv_line(&stack, "chat"));
     assert_eq!(
         calls[0].cwd,
         stack.thread_root("chat").join(".pot").display().to_string()
@@ -177,8 +165,8 @@ fn a_repo_devenv_yaml_does_not_declare_gets_a_worktree_but_no_override() {
     assert!(stack.worktree("chat", "rig").join("README").is_file());
     let calls = stack.calls();
     assert_eq!(
-        line(&calls[0].argv),
-        line(&[
+        shell_join(&calls[0].argv),
+        shell_join(&[
             stack.devenv.display().to_string(),
             "--from".to_string(),
             format!(
@@ -244,7 +232,7 @@ fn up_checks_out_an_existing_branch_into_a_new_worktree() {
         .output()
         .expect("run pot");
     assert!(dry.status.success(), "stderr:\n{}", stderr(&dry));
-    let expected = line(&[
+    let expected = shell_join(&[
         "git".to_string(),
         "-C".to_string(),
         stack.clone_dir("rig").display().to_string(),
@@ -473,17 +461,6 @@ fn dry_run_for_a_missing_clone_prints_the_clone_and_the_create_form() {
     );
     assert!(!stack.clone_dir("ui").exists(), "dry run cloned");
 }
-
-const ONE_REPO: &str = r#"
-[stack]
-default_branch = "main"
-
-[repos.rig]
-url = "git@example.com:rig.git"
-
-[profiles.chat]
-repos = ["rig"]
-"#;
 
 const SEED_ONE: &str = r#"
 [stack]
@@ -778,7 +755,7 @@ fn a_missing_seed_thread_is_a_warning_not_a_failure() {
 
 #[test]
 fn dry_run_prints_the_seed_copy_and_copies_nothing() {
-    let (stack, seed) = seeded(SEED_ONE, ".env\n", |seed| write(&seed.join(".env"), "x\n"));
+    let (stack, _) = seeded(SEED_ONE, ".env\n", |seed| write(&seed.join(".env"), "x\n"));
 
     let out = stack
         .pot(&["up", "chat", "--thread", "t1", "--dry-run"])
@@ -786,16 +763,11 @@ fn dry_run_prints_the_seed_copy_and_copies_nothing() {
         .expect("run pot");
 
     assert!(out.status.success(), "stderr:\n{}", stderr(&out));
-    let expected = format!(
-        "# copy ignored files from {} to {}",
-        std::fs::canonicalize(&seed).unwrap().display(),
-        stack.worktree("t1", "rig").display()
-    );
     let printed = stdout(&out);
     assert!(
         printed
             .lines()
-            .any(|l| l == expected || l.starts_with("# copy ignored files from ")),
+            .any(|l| l.starts_with("# copy ignored files from ")),
         "stdout:\n{printed}"
     );
     assert!(!stack.worktree("t1", "rig").exists());

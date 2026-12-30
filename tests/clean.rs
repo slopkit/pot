@@ -1,14 +1,6 @@
 mod helpers;
 
-use helpers::Stack;
-
-fn stdout(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn stderr(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
+use helpers::{stderr, stdout, Stack};
 
 /// The worktree paths the canonical clone of `repo` still registers.
 fn registered(stack: &Stack, repo: &str) -> Vec<String> {

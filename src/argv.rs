@@ -114,18 +114,6 @@ pub fn git_path_argv(git: &str, path: &Path, name: &str) -> Vec<String> {
     ]
 }
 
-/// `git -C <clone> rev-list --count <range>`
-pub fn git_rev_list_count_argv(git: &str, clone: &Path, range: &str) -> Vec<String> {
-    vec![
-        git.to_string(),
-        "-C".to_string(),
-        clone.display().to_string(),
-        "rev-list".to_string(),
-        "--count".to_string(),
-        range.to_string(),
-    ]
-}
-
 /// `git -C <clone> fetch <remote> <ref>`
 pub fn git_fetch_argv(git: &str, clone: &Path, remote: &str, reference: &str) -> Vec<String> {
     vec![

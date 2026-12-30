@@ -82,12 +82,7 @@ pub fn ensure_repo(
     ));
     let output = progress.run(runner, &command, format!("repo {repo}: git clone"))?;
     if !output.success() {
-        let tail = output.stderr_tail(20);
-        let tail = if tail.trim().is_empty() {
-            "<no stderr>".to_string()
-        } else {
-            tail
-        };
+        let tail = exec::stderr_tail(&output);
         bail!(
             "`{}` exited {}\nstderr:\n{}\nhint: check the URL and access for repo '{repo}', then retry `pot clone <profile>`",
             command.display(),
