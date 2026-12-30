@@ -2,16 +2,8 @@ mod helpers;
 
 use std::path::{Path, PathBuf};
 
-use helpers::Stack;
+use helpers::{stderr, stdout, Stack};
 use serde_json::Value;
-
-fn stdout(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn stderr(out: &std::process::Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
 
 const THREE_REPOS: &str = r#"
 [stack]

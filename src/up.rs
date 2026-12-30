@@ -149,7 +149,7 @@ pub(crate) fn plan_for(
     let resolved = m.profile(profile)?;
     let branch = match branch {
         Some(branch) => branch.to_string(),
-        None => match existing_branch(m, root, &resolved.repos, runner)? {
+        None => match existing_branch(root, &resolved.repos, runner)? {
             Some(branch) => branch,
             None => plan::default_branch(root, &m.stack.default_branch),
         },
@@ -163,7 +163,6 @@ pub(crate) fn plan_for(
 /// primary checkout a clone counts when it is off its ref. Two different
 /// branches are an error, because the thread branch must be one name.
 fn existing_branch(
-    m: &Manifest,
     root: &Root,
     repos: &[crate::config::ResolvedRepo],
     runner: &dyn Runner,
@@ -188,7 +187,6 @@ fn existing_branch(
         }
         found.push((repo.name.clone(), branch));
     }
-    let _ = m;
     let mut names: Vec<&str> = found.iter().map(|(_, branch)| branch.as_str()).collect();
     names.sort();
     names.dedup();
@@ -788,12 +786,7 @@ fn prepare_project(plan: &ThreadPlan, profile: &str) -> Result<()> {
 /// A subprocess that ran and failed: the command, what already exists, and the
 /// stderr tail.
 fn failure(cmd: &Cmd, output: &Output, materialized: &[&Worktree]) -> anyhow::Error {
-    let tail = output.stderr_tail(20);
-    let tail = if tail.trim().is_empty() {
-        "<no stderr>".to_string()
-    } else {
-        tail
-    };
+    let tail = exec::stderr_tail(output);
     detail_failure(
         cmd,
         materialized,

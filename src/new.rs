@@ -33,14 +33,10 @@ pub fn new(
     runner: &dyn Runner,
 ) -> Result<()> {
     exec::require_git()?;
-    if layout.find(name)?.is_some() {
-        let path = layout
-            .find(name)?
-            .map(|root| root.path.clone())
-            .unwrap_or_default();
+    if let Some(root) = layout.find(name)? {
         return Err(ConfigError::ThreadExists {
             name: name.to_string(),
-            path,
+            path: root.path.clone(),
         }
         .into());
     }

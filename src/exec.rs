@@ -84,6 +84,16 @@ impl Output {
     }
 }
 
+/// The end of stderr for a failure report, which also says when there is none.
+pub fn stderr_tail(output: &Output) -> String {
+    let tail = output.stderr_tail(20);
+    if tail.trim().is_empty() {
+        "<no stderr>".to_string()
+    } else {
+        tail
+    }
+}
+
 /// Run a command to completion and capture its output.
 pub trait Runner {
     fn run(&self, cmd: &Cmd) -> Result<Output>;

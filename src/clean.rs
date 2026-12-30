@@ -184,7 +184,11 @@ pub fn clean(
         commands.push((
             "stack".to_string(),
             format!("removing the checkout {}", root.path.display()),
-            Cmd::new(force_remove_argv(&git_bin, &layout.primary, &root.path)),
+            Cmd::new(git::worktree_remove_argv(
+                &git_bin,
+                &layout.primary,
+                &root.path,
+            )),
         ));
         if let Some(branch) = &root.branch {
             if force || stack_branch_merged(m, layout, branch, dry_run, progress, runner)? {
@@ -229,12 +233,7 @@ pub fn clean(
             ),
         };
         if !output.success() {
-            let tail = output.stderr_tail(20);
-            let tail = if tail.trim().is_empty() {
-                "<no stderr>".to_string()
-            } else {
-                tail
-            };
+            let tail = exec::stderr_tail(&output);
             bail!(
                 "`{}` exited {}\nstderr:\n{}\nremoved: {}",
                 cmd.display(),
@@ -366,11 +365,6 @@ fn on_origin(
         return Ok(false);
     }
     Ok(git::ahead(runner, git_bin, clone, &remote, head)? == 0)
-}
-
-/// `git -C <primary> worktree remove --force <root>`
-fn force_remove_argv(git: &str, primary: &Path, root: &Path) -> Vec<String> {
-    git::worktree_remove_argv(git, primary, root)
 }
 
 /// Directories in the thread root's repo folders (`repos/` by default) that

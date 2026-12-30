@@ -142,10 +142,6 @@ fn repo(stack: &Stack, name: &str) -> std::path::PathBuf {
     stack.root().join("repos").join(name)
 }
 
-fn worktree(stack: &Stack, thread: &str, name: &str) -> std::path::PathBuf {
-    stack.worktree(thread, name)
-}
-
 /// A clean `chat` thread with `rig` and `ui`, its project marker, and a
 /// canonical clone per repo (the fake stack already has those).
 fn chat_thread(stack: &Stack) {
@@ -176,20 +172,20 @@ fn pull_moves_the_pins_in_profile_order_then_replays_the_thread() {
     for name in ["rig", "ui"] {
         expected.push(git_path(
             &git,
-            &worktree(&stack, "chat", name),
+            &stack.worktree("chat", name),
             "rebase-merge",
         ));
         expected.push(git_path(
             &git,
-            &worktree(&stack, "chat", name),
+            &stack.worktree("chat", name),
             "rebase-apply",
         ));
     }
     for name in ["rig", "ui"] {
-        expected.push(head(&git, &worktree(&stack, "chat", name)));
+        expected.push(head(&git, &stack.worktree("chat", name)));
     }
     for name in ["rig", "ui"] {
-        expected.push(status(&git, &worktree(&stack, "chat", name)));
+        expected.push(status(&git, &stack.worktree("chat", name)));
     }
     for name in ["rig", "ui"] {
         expected.push(origin(&git, &repo(&stack, name)));
@@ -201,7 +197,7 @@ fn pull_moves_the_pins_in_profile_order_then_replays_the_thread() {
         expected.push(merge(&git, &repo(&stack, name), "origin/main"));
     }
     for name in ["rig", "ui"] {
-        expected.push(rebase(&git, &worktree(&stack, "chat", name), "main"));
+        expected.push(rebase(&git, &stack.worktree("chat", name), "main"));
     }
     assert_eq!(git_calls(&stack), expected);
 
@@ -680,7 +676,7 @@ fn a_clean_detached_worktree_on_merged_work_switches_back_then_replays() {
         "{stderr}"
     );
     let calls = git_calls(&stack);
-    let rig = worktree(&stack, "chat", "rig");
+    let rig = stack.worktree("chat", "rig");
     let git = stack.git.display().to_string();
     let switch = calls
         .iter()
@@ -768,12 +764,12 @@ fn a_detached_commit_on_no_branch_skips_its_thread_and_the_others_replay() {
     let git = stack.git.display().to_string();
     let calls = git_calls(&stack);
     assert!(
-        calls.contains(&rebase(&git, &worktree(&stack, "other", "ui"), "main")),
+        calls.contains(&rebase(&git, &stack.worktree("other", "ui"), "main")),
         "the other thread did not replay: {calls:?}"
     );
     for repo in ["rig", "ui"] {
         assert!(
-            !calls.contains(&rebase(&git, &worktree(&stack, "chat", repo), "main")),
+            !calls.contains(&rebase(&git, &stack.worktree("chat", repo), "main")),
             "the skipped thread's {repo} was rebased"
         );
     }

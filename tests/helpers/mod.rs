@@ -1,9 +1,8 @@
 //! Fake `devenv`, `git` and twig binaries, and a throwaway stack root.
 //!
 //! Each fake appends its argv to `$ARGV_LOG`, one argument per line, then a
-//! `CWD=<dir>` line, then `---`. Behaviour comes from `$FIXTURE_JSON`,
-//! `$FIXTURE_EXIT`, `$PROCESSES_RUNNING`, and the per-repo files in
-//! `$GIT_FIXTURES_DIR`.
+//! `CWD=<dir>` line, then `---`. Behaviour comes from `$FIXTURE_EXIT`,
+//! `$PROCESSES_RUNNING`, and the per-repo files in `$GIT_FIXTURES_DIR`.
 //!
 //! A real stack (`Stack::real`) runs the real git instead of the fake one.
 
@@ -14,6 +13,25 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use tempfile::TempDir;
+
+pub const ONE_REPO: &str = r#"
+[stack]
+default_branch = "main"
+
+[repos.rig]
+url = "git@example.com:rig.git"
+
+[profiles.chat]
+repos = ["rig"]
+"#;
+
+pub fn stdout(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+pub fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
 
 pub const MANIFEST: &str = r#"
 [stack]
@@ -184,7 +202,6 @@ case "$sub" in
     exit "$code"
     ;;
   *)
-    if [ -n "${FIXTURE_JSON:-}" ]; then cat "$FIXTURE_JSON"; fi
     exit "${FIXTURE_EXIT:-0}"
     ;;
 esac
@@ -526,7 +543,6 @@ impl Stack {
             .env_remove("DEVENV_VERSION")
             .env_remove("TWIG_VERSION")
             .env_remove("GIT_VERSION")
-            .env_remove("FIXTURE_JSON")
             .env_remove("FIXTURE_EXIT")
             .env_remove("PROCESSES_RUNNING")
             .env_remove("GIT_FIXTURES_DIR");
