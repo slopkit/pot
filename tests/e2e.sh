@@ -198,8 +198,8 @@ make_repo() {
 
 # --- build -----------------------------------------------------------------
 
-echo "build: RUSTUP_TOOLCHAIN=1.99.0 cargo build"
-if ! build_out="$(cd "$REPO_ROOT" && RUSTUP_TOOLCHAIN=1.99.0 cargo build 2>&1)"; then
+echo "build: RUSTUP_TOOLCHAIN=1.101.0 cargo build"
+if ! build_out="$(cd "$REPO_ROOT" && RUSTUP_TOOLCHAIN=1.101.0 cargo build 2>&1)"; then
   printf 'FAIL: cargo build\n%s\n' "$build_out" >&2
   exit 1
 fi
