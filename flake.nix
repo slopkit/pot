@@ -5,21 +5,33 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
     crane.url = "github:ipetkov/crane";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay/a1f0647af3cee99ebb5588c72b326ec46437bd9f";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
     {
-      self,
       nixpkgs,
       flake-utils,
       crane,
+      rust-overlay,
+      ...
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
-        craneLib = crane.mkLib pkgs;
+        # The Rust of rust-toolchain.toml, not that of nixpkgs, with the standard
+        # library for the system that `p` builds for.
+        rustFor =
+          p:
+          ((rust-overlay.lib.mkRustBin { } p).fromRustupToolchainFile ./rust-toolchain.toml).override {
+            targets = [ p.stdenv.targetPlatform.rust.rustcTarget ];
+          };
+        craneLib = (crane.mkLib pkgs).overrideToolchain rustFor;
         src = craneLib.cleanCargoSource ./.;
         commonArgs = {
           inherit src;
@@ -40,7 +52,7 @@
         # libgcc, so a host store changing underneath the artifact cannot break
         # the app with `libgcc_s.so.1: cannot open shared object file`.
         staticPkgs = nixpkgs.legacyPackages.${system}.pkgsStatic;
-        craneLibStatic = crane.mkLib staticPkgs;
+        craneLibStatic = (crane.mkLib staticPkgs).overrideToolchain rustFor;
         staticArgs = {
           src = craneLibStatic.cleanCargoSource ./.;
           strictDeps = true;
@@ -80,10 +92,7 @@
 
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
-            cargo
-            rustc
-            rustfmt
-            clippy
+            (rustFor pkgs)
             curl
             jq
             git
