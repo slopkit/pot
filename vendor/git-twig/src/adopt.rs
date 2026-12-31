@@ -1054,12 +1054,13 @@ mod layout {
         let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
         #[cfg(target_os = "linux")]
         let result = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
+            libc::syscall(
+                libc::SYS_renameat2,
+                libc::c_long::from(libc::AT_FDCWD),
                 from.as_ptr(),
-                libc::AT_FDCWD,
+                libc::c_long::from(libc::AT_FDCWD),
                 to.as_ptr(),
-                libc::RENAME_NOREPLACE,
+                libc::RENAME_NOREPLACE as libc::c_long,
             )
         };
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]

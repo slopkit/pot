@@ -249,7 +249,7 @@ fn plan_repos(
             if !clones.iter().any(|clone| clone.from == found) {
                 clones.push(CloneMove {
                     repo: repo.clone(),
-                    from: found.clone(),
+                    from: found,
                     to: expected.clone(),
                 });
             }
