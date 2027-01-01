@@ -24,6 +24,14 @@ All notable changes to this project are documented here. The format follows [Kee
   symbol table. Commands run as fast as before or faster. A panic still names
   file and line; a `RUST_BACKTRACE=1` trace of a release no longer names
   functions.
+- The download is 73 MB instead of 117 MB, and the first run unpacks 73 store
+  paths instead of 92. The bundled devenv is the same build as before, without
+  its symbol tables and without four programs that `pot up`, `pot down`,
+  `pot clean` and `pot ci` never start: devenv's own test runner, the
+  `secretspec` command line, `cachix` and `nixd`. devenv still finds `cachix`
+  and `nixd` on `PATH` and never starts the other two; see
+  [Requirements](docs/guide.md#requirements) for what that means for
+  `cachix.push`, `devenv lsp` and scripts that call `secretspec`.
 
 ## [0.7.0] - 2026-12-25
 

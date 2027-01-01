@@ -206,6 +206,12 @@ Both threads use the same profile but have separate checkouts, so each has its o
 
 The released `pot` artifact is a cram binary that carries `pot` (with git-twig linked in) and devenv 2.4 or newer. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
 
+The bundled devenv is the one from nixpkgs with what pot's commands run: `devenv` itself and `devenv-proxy` (for `process.proxy.enable`). Three tools that nixpkgs puts beside it are not in the artifact:
+
+- `cachix`, which devenv starts only for `cachix.push`. devenv takes it from `PATH`. Without one there, it gets the profile's `cachix.package` (about 190 MB unpacked) and uses that, in the version of the profile's nixpkgs. A CI job that pushes from a fresh store does so on every run, so put `cachix` on `PATH` there. Caches named in `cachix.pull` need no program.
+- `nixd`, which only `devenv lsp` starts, from `PATH`. pot does not run it. Without one, `devenv lsp` ends with `nixd not found in PATH`.
+- the `secretspec` command line. devenv reads secrets with the secretspec library it links and never starts the program. A process or script that calls `secretspec` itself needs `pkgs.secretspec` in the profile's `packages`.
+
 devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
 
 `pot doctor` checks these tools and the git version, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
