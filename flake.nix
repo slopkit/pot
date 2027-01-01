@@ -32,11 +32,19 @@
             targets = [ p.stdenv.targetPlatform.rust.rustcTarget ];
           };
         craneLib = (crane.mkLib pkgs).overrideToolchain rustFor;
+        # nixpkgs strips debug information only (`strip -S`) and crane adds
+        # nothing, so the symbol table stayed in the program: 2,107,728 of
+        # the static pot's 9,347,544 bytes. Nothing reads it: a panic names
+        # file and line from the program's own data.
+        stripAll = {
+          stripAllList = [ "bin" ];
+        };
         src = craneLib.cleanCargoSource ./.;
         commonArgs = {
           inherit src;
           strictDeps = true;
-        };
+        }
+        // stripAll;
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
         pot = craneLib.buildPackage (
           commonArgs
@@ -56,7 +64,8 @@
         staticArgs = {
           src = craneLibStatic.cleanCargoSource ./.;
           strictDeps = true;
-        };
+        }
+        // stripAll;
         potStatic = craneLibStatic.buildPackage (
           staticArgs
           // {
