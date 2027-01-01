@@ -175,11 +175,6 @@ pub fn twig_cmd() -> Result<Vec<String>> {
     Ok(vec![exe.display().to_string(), "__twig".to_string()])
 }
 
-/// The devenv executable: `POT_DEVENV`, else `devenv`.
-pub fn devenv_bin() -> String {
-    std::env::var("POT_DEVENV").unwrap_or_else(|_| "devenv".to_string())
-}
-
 /// The git executable: cloning, fetching, fast-forwarding, and rebasing:
 /// `POT_GIT`, else `git`.
 pub fn git_bin() -> String {
@@ -190,12 +185,6 @@ pub fn git_bin() -> String {
 /// else `pile`.
 pub fn pile_bin() -> String {
     std::env::var("POT_PILE").unwrap_or_else(|_| "pile".to_string())
-}
-
-/// True when pot runs from a cram artifact, which bundles devenv. A missing
-/// bundled tool then points at the artifact, not at a package manager.
-pub fn cram_artifact() -> bool {
-    std::env::var_os("CRAM_SELF").is_some()
 }
 
 /// True when `program` names a file we can run: a path, or a `PATH` entry.
@@ -218,10 +207,6 @@ pub fn require(program: &str, hint: &str) -> Result<()> {
     bail!("`{program}` is not executable\nhint: {hint}")
 }
 
-pub fn require_devenv() -> Result<()> {
-    require(&devenv_bin(), &devenv_hint())
-}
-
 pub fn require_git() -> Result<()> {
     require(
         &git_bin(),
@@ -229,16 +214,33 @@ pub fn require_git() -> Result<()> {
     )
 }
 
-/// The fixing command for a missing `devenv`.
-pub fn devenv_hint() -> String {
-    if cram_artifact() {
-        "the pot artifact bundles devenv 2.4 or newer but `devenv` is not on \
-         the PATH it built; reinstall the artifact or set POT_DEVENV"
-            .to_string()
-    } else {
-        "install devenv 2.4 or newer (e.g. `nix profile add nixpkgs#devenv`) or set POT_DEVENV"
-            .to_string()
+/// The first non-empty line `<program> --version` prints, when it exits 0.
+pub fn version_line(program: &str, runner: &dyn Runner) -> Option<String> {
+    let cmd = Cmd::new(vec![program.to_string(), "--version".to_string()]);
+    let output = runner.run(&cmd).ok().filter(Output::success)?;
+    first_line(&output.stdout).or_else(|| first_line(&output.stderr))
+}
+
+pub fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+/// The first `major.minor` number in a version line.
+pub fn version(text: &str) -> Option<(u32, u32)> {
+    for word in text.split_whitespace() {
+        let word = word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
+        let mut parts = word.split('.');
+        let (Some(major), Some(minor)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if let (Ok(major), Ok(minor)) = (major.parse(), minor.parse()) {
+            return Some((major, minor));
+        }
     }
+    None
 }
 
 /// Quote one argument so the printed line can be pasted into a shell.

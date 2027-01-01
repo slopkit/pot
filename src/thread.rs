@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::clone;
 use crate::config::Manifest;
+use crate::devenv;
 use crate::exec::{self, Cmd, Runner};
 use crate::git;
 use crate::layout::{Layout, Root};
@@ -144,12 +145,51 @@ pub fn rows(
     Ok(rows)
 }
 
+/// What `devenv processes list` says when no process manager runs for the
+/// project: after a stop, after a crash, and where none ever ran. The words are
+/// the same in devenv 2.4 and 2.5.
+const NOTHING_RUNS: &str = "No process manager is running";
+
+/// What it says to process-compose's stack, which `devenv down` can stop.
+const NOT_NATIVE: &str = "only supported with the native process manager";
+
+/// Whether devenv got as far as starting something in `dot_devenv`, the
+/// thread's `.devenv`. Its shell links `run` and makes `state` before the first
+/// process, and a stop keeps both. An `up` that fails earlier, for example
+/// because the inputs cannot be locked, leaves a `.devenv` without them.
+///
+/// The files do not say that a stack has stopped: devenv writes its PID file
+/// only once every process is ready, so without one a process may still run.
+///
+/// With a `profile:` in `devenv.yaml` all of this is one level down, in
+/// `.devenv/profiles/<names>`.
+fn may_have_started(dot_devenv: &std::path::Path) -> bool {
+    // `run` may point to a directory that is gone.
+    let started = |dir: &std::path::Path| {
+        ["run", "state"]
+            .iter()
+            .any(|name| dir.join(name).symlink_metadata().is_ok())
+    };
+    started(dot_devenv)
+        || match std::fs::read_dir(dot_devenv.join("profiles")) {
+            // An entry that cannot be read says nothing, so it counts as started.
+            Ok(mut entries) => entries.any(|e| e.map_or(true, |e| started(&e.path()))),
+            Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+        }
+}
+
 /// Refuse to work on a thread whose devenv process manager is still running.
-/// `devenv processes list` exits 0 only while a manager answers.
+/// `devenv processes list` exits 0 while a manager answers. It exits 1 when
+/// none runs, and also when it cannot tell: its launcher does not start,
+/// `devenv.yaml` does not parse, or the manager is process-compose, which it
+/// cannot list. So only [`NOTHING_RUNS`] passes.
 ///
 /// The check is read-only and shared by `clean`, `pull` and `migrate`, so they
-/// cannot drift on the skip rules: no profile marker, a marker naming a profile
-/// the manifest no longer declares, and a host without devenv all pass.
+/// cannot drift on the skip rules: no profile marker and a marker naming a
+/// profile the manifest no longer declares pass. Without an answer from devenv,
+/// a thread passes only when no stack ever started in it ([`may_have_started`]).
+/// A stack can outlive the devenv that started it, as after an update from a
+/// pot that carried its own.
 /// `action` names the command in the hint: "before cleaning", "before pulling".
 pub fn ensure_not_running(
     m: &Manifest,
@@ -166,28 +206,66 @@ pub fn ensure_not_running(
     let Ok(resolved) = m.profile(profile) else {
         return Ok(());
     };
-    if !exec::program_exists(&exec::devenv_bin()) {
-        return Ok(());
-    }
+    let cannot_tell = |why: &str, help: String| -> Result<()> {
+        if !may_have_started(&project_dir.join(".devenv")) {
+            return Ok(());
+        }
+        bail!(
+            "not {action}: cannot tell whether thread '{thread}' is still running ({why})\n{help}"
+        )
+    };
+    let get_one = || format!("hint: {}", devenv::missing_hint());
+    // Never a fetch: these commands do not start anything.
+    let devenv = match devenv::locate_for_running_stack(runner) {
+        devenv::Found::Ready(devenv) if exec::program_exists(&devenv.program) => devenv.program,
+        devenv::Found::Ready(devenv) => {
+            return cannot_tell(
+                &format!("`{}` is not executable", devenv.program),
+                get_one(),
+            )
+        }
+        devenv::Found::Missing { .. } => {
+            return cannot_tell("this host has no devenv to ask", get_one())
+        }
+    };
 
     progress.info(format!(
         "thread {thread}: checking whether the stack is running"
     ));
     let cmd = Cmd::new(vec![
-        exec::devenv_bin(),
+        devenv,
         "--from".to_string(),
         format!("path:{}", resolved.devenv_dir.display()),
         "processes".to_string(),
         "list".to_string(),
     ])
     .with_cwd(project_dir.to_path_buf());
-    if let Ok(output) = runner.run(&cmd) {
-        if output.success() {
-            bail!(
-                "thread '{thread}' is still running; stop it with `pot down {profile} --thread {thread}` \
-                 before {action}"
-            );
+    let output = match runner.run(&cmd) {
+        Ok(output) => output,
+        Err(err) => {
+            // The error's other lines are a hint for a tool pot did not fetch.
+            let err = format!("{err:#}");
+            return cannot_tell(err.lines().next().unwrap_or_default(), get_one());
         }
+    };
+    if output.success() {
+        bail!(
+            "thread '{thread}' is still running; stop it with `pot down {profile} --thread {thread}` \
+             before {action}"
+        );
     }
-    Ok(())
+    if output.stderr.contains(NOTHING_RUNS) {
+        return Ok(());
+    }
+    // Any other failure would stop `pot down` too.
+    let down = format!("`pot down {profile} --thread {thread}` stops the stack if it runs");
+    let hint = if output.stderr.contains(NOT_NATIVE) {
+        format!("{down}; then try again")
+    } else {
+        format!("fix what devenv reports, or set POT_DEVENV to a devenv that works; then {down}")
+    };
+    cannot_tell(
+        &format!("`{}` exited {}", cmd.display(), output.status),
+        format!("stderr:\n{}\nhint: {hint}", exec::stderr_tail(&output)),
+    )
 }

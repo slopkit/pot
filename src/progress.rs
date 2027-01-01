@@ -102,18 +102,35 @@ impl Progress {
     /// The caller supplies the human label; the command line itself is shown
     /// in plain mode and implied by the label in TUI mode.
     pub fn run(&self, runner: &dyn Runner, cmd: &Cmd, label: impl Into<String>) -> Result<Output> {
-        let label = label.into();
+        self.timed(label.into(), Some(cmd), || runner.run(cmd))
+    }
+
+    /// Run long work that is not a subprocess (a download) with the same
+    /// action line: a spinner with elapsed time on a terminal, a line now and
+    /// one every 15 seconds in a log.
+    pub fn task<T>(&self, label: impl Into<String>, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.timed(label.into(), None, work)
+    }
+
+    fn timed<T>(
+        &self,
+        label: String,
+        cmd: Option<&Cmd>,
+        work: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         if self.quiet {
-            return runner.run(cmd);
+            return work();
         }
 
         if !self.tui {
             eprintln!("pot: {label}");
-            eprintln!("pot:   $ {}", cmd.display());
+            if let Some(cmd) = cmd {
+                eprintln!("pot:   $ {}", cmd.display());
+            }
             let start = Instant::now();
             let stop = Arc::new(AtomicBool::new(false));
             let (handle, heartbeat) = spawn_heartbeat(label.clone(), Arc::clone(&stop));
-            let result = runner.run(cmd);
+            let result = work();
             stop.store(true, Ordering::Relaxed);
             heartbeat.unpark();
             join(handle);
@@ -125,7 +142,7 @@ impl Progress {
         let stop = Arc::new(AtomicBool::new(false));
         let handle = self.spawn_spinner(label.clone(), Arc::clone(&stop));
         let start = Instant::now();
-        let result = runner.run(cmd);
+        let result = work();
         stop.store(true, Ordering::Relaxed);
         join(handle);
         self.finish_tui(&label, start.elapsed(), result.is_ok());

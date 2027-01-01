@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::clone::is_git_checkout;
 use crate::config::Manifest;
+use crate::devenv;
 use crate::exec::{self, Cmd, Runner};
 use crate::layout::Layout;
 use crate::pile;
@@ -74,7 +75,7 @@ pub fn doctor(m: &Manifest, layout: &Layout, json: bool, runner: &dyn Runner) ->
         runner,
     );
     if git.status == Status::Ok {
-        if let Some(found) = version(&git.detail) {
+        if let Some(found) = exec::version(&git.detail) {
             if found < crate::git::MIN_GIT {
                 git.status = Status::Fail;
                 git.detail = format!("{}; {}", git.detail, crate::git::min_git_hint());
@@ -82,19 +83,7 @@ pub fn doctor(m: &Manifest, layout: &Layout, json: bool, runner: &dyn Runner) ->
         }
     }
     checks.push(git);
-    let mut devenv = probe("devenv", &exec::devenv_bin(), &exec::devenv_hint(), runner);
-    if devenv.status == Status::Ok {
-        if let Some((major, minor)) = version(&devenv.detail) {
-            if (major, minor) < (2, 4) {
-                devenv.status = Status::Fail;
-                devenv.detail = format!(
-                    "{}; pot needs devenv 2.4 or newer for per-thread projects (`--from`)",
-                    devenv.detail
-                );
-            }
-        }
-    }
-    checks.push(devenv);
+    checks.push(devenv_check(runner));
 
     for (name, profile) in &m.profiles {
         let unknown: Vec<&str> = profile
@@ -306,6 +295,63 @@ fn print_report(checks: &[Check], failed: usize, warned: usize) {
     }
 }
 
+/// Which devenv `pot up` runs and where it comes from, or how to get one.
+///
+/// A host without devenv is a warning, not a failure, while pot can fetch one:
+/// the first `pot up` does. It fails when pot cannot (`POT_OFFLINE`, or a
+/// platform no pot-devenv is built for).
+fn devenv_check(runner: &dyn Runner) -> Check {
+    let (min_major, min_minor) = devenv::MIN_DEVENV;
+    let found = match devenv::locate(runner) {
+        devenv::Found::Ready(found) => found,
+        devenv::Found::Missing { too_old } => {
+            let old = too_old
+                .map(|line| format!("`devenv` on PATH is {line}, which pot does not use; "))
+                .unwrap_or_default();
+            let (status, detail) = if devenv::fetchable() && !devenv::offline() {
+                (
+                    Status::Warn,
+                    format!(
+                        "{old}no devenv {min_major}.{min_minor} or newer on this host: the first \
+                         `pot up` fetches the one for pot {} (about {} MB); `pot fetch-devenv` \
+                         does it now",
+                        env!("CARGO_PKG_VERSION"),
+                        devenv::DOWNLOAD_MB
+                    ),
+                )
+            } else {
+                (
+                    Status::Fail,
+                    format!(
+                        "{old}no devenv {min_major}.{min_minor} or newer on this host; {}",
+                        devenv::missing_hint()
+                    ),
+                )
+            };
+            return Check {
+                name: "devenv".to_string(),
+                status,
+                detail,
+            };
+        }
+    };
+    let mut check = probe("devenv", &found.program, &devenv::missing_hint(), runner);
+    if check.status == Status::Ok {
+        if exec::version(&check.detail).is_some_and(|version| version < devenv::MIN_DEVENV) {
+            check.status = Status::Fail;
+            check.detail = format!(
+                "{}; pot needs devenv {min_major}.{min_minor} or newer for per-thread projects (`--from`)",
+                check.detail
+            );
+        }
+        check.detail = match found.source {
+            devenv::Source::Path => format!("{}, on PATH", check.detail),
+            source => format!("{}, {} ({})", check.detail, source.label(), found.program),
+        };
+    }
+    check
+}
+
 /// Run `<program> --version` and turn the result into one check.
 fn probe(label: &str, program: &str, hint: &str, runner: &dyn Runner) -> Check {
     if !exec::program_exists(program) {
@@ -314,8 +360,8 @@ fn probe(label: &str, program: &str, hint: &str, runner: &dyn Runner) -> Check {
     let cmd = Cmd::new(vec![program.to_string(), "--version".to_string()]);
     match runner.run(&cmd) {
         Ok(output) if output.success() => {
-            let version = first_line(&output.stdout)
-                .or_else(|| first_line(&output.stderr))
+            let version = exec::first_line(&output.stdout)
+                .or_else(|| exec::first_line(&output.stderr))
                 .unwrap_or_else(|| "installed (no version output)".to_string());
             Check::ok(label, version)
         }
@@ -328,26 +374,4 @@ fn probe(label: &str, program: &str, hint: &str, runner: &dyn Runner) -> Check {
         }
         Err(err) => Check::fail(label, format!("`{}` could not run: {err:#}", cmd.display())),
     }
-}
-
-fn first_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(str::to_string)
-}
-
-/// The first `major.minor` number in a version line.
-fn version(text: &str) -> Option<(u32, u32)> {
-    for word in text.split_whitespace() {
-        let word = word.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
-        let mut parts = word.split('.');
-        let (Some(major), Some(minor)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        if let (Ok(major), Ok(minor)) = (major.parse(), minor.parse()) {
-            return Some((major, minor));
-        }
-    }
-    None
 }
