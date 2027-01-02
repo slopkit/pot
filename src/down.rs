@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use crate::argv;
 use crate::config::{is_plain_name, ConfigError, Manifest};
+use crate::devenv;
 use crate::exec::{self, Cmd, Runner};
 use crate::layout::Layout;
 use crate::progress::Progress;
@@ -38,11 +39,21 @@ pub fn down(
     };
     let resolved = thread_m.profile(profile)?;
     let project_dir = root.project_dir();
-    let devenv = exec::devenv_bin();
+    // No fetch: the devenv that started the stack is usually still here, and
+    // without one the error names how to get it.
+    let devenv = match devenv::locate_for_running_stack(runner) {
+        devenv::Found::Ready(devenv) => devenv.program,
+        devenv::Found::Missing { .. } => {
+            anyhow::bail!(
+                "`devenv` is not executable\nhint: {}",
+                devenv::missing_hint()
+            )
+        }
+    };
+    exec::require(&devenv, &devenv::missing_hint())?;
     let cmd =
         Cmd::new(argv::down_argv(&devenv, &resolved.devenv_dir)).with_cwd(project_dir.clone());
 
-    exec::require_devenv()?;
     if !project_dir.join("profile").is_file() {
         anyhow::bail!(
             "thread '{}' has no devenv project at {}; start it with `pot up {profile} --thread {}`",

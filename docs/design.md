@@ -20,7 +20,9 @@ and a thread.
 
 pot writes no git objects or refs itself and evaluates no Nix. It is a small,
 testable orchestrator with two subprocess boundaries: git and devenv. A third,
-`pile`, is optional and only asked. pot owns
+`pile`, is optional and only asked. pot touches the network itself in two
+places: telemetry, and the fetch of devenv on a host without one
+([Which devenv](#which-devenv)). pot owns
 the thread worktrees through git's porcelain commands (see
 [ADR 0001](adr/0001-pot-owns-worktrees-through-git.md)).
 
@@ -239,14 +241,16 @@ pot ls
   with `--continue`/`--abort` hints. `--dry-run` prints the mutating commands
   and runs only the read-only checks. A manifest `ref` that is empty, starts
   with `-`, or contains whitespace is exit 2 before git runs.
-- `doctor` is read-only. It checks `pot.toml`, `git` 2.38 or newer, `devenv`
-  2.4 or newer, profile directories, canonical clones, the stack repo (a
-  warning when the root is not a git repo), and `threads_dir`, then names the
-  fixing command for each failure. A leftover `.pot/worktrunk.toml` and
-  threads still in the old `threads/<thread>` layout are warnings. `--json`
-  emits the same report. When `pot` runs from a cram artifact (`CRAM_SELF`
-  set) and a bundled tool is missing, the hint names the artifact to reinstall
-  instead of a `nix profile add`.
+- `doctor` is read-only. It checks `pot.toml`, `git` 2.38 or newer, which
+  `devenv` pot runs (2.4 or newer) and where it comes from, profile
+  directories, canonical clones, the stack repo (a warning when the root is not
+  a git repo), and `threads_dir`, then names the fixing command for each
+  failure. A leftover `.pot/worktrunk.toml` and threads still in the old
+  `threads/<thread>` layout are warnings. `--json` emits the same report. A
+  host without devenv is a warning while pot can fetch one, with
+  `pot fetch-devenv` as the fix, and a failure under `POT_OFFLINE`.
+- `fetch-devenv` fetches the pot-devenv of this pot version unless it is
+  there, and prints its path. It reads no manifest.
 - `ci` runs `devenv test` in the profile directory with **no** overrides:
   verification mode against canonical refs.
 - `ls` lists profiles and threads, with each thread's root.
@@ -439,23 +443,63 @@ directory. pot overrides every repo input, so the canonical relative values
 are still used by `ci` and `doctor`. Any other relative input in a profile
 must be absolute or live under the thread project.
 
-Executable overrides for tests: `POT_DEVENV` (default `devenv`), `POT_GIT`
+Executable overrides for tests: `POT_DEVENV` (default: see below), `POT_GIT`
 (default `git`), `POT_PILE` (default `pile`), `POT_TWIG` (default `pot __twig`), `POT_ROOT` (default: walk
 up from cwd for `pot.toml`).
 
-The released artifact is a cram binary built from `.#cram`, which carries
-`devenv` beside `pot`; git-twig is linked into `pot`. cram puts the payload's
-`bin` directories first on `PATH`, so the bundled tools win over host installs;
-the `POT_*` overrides still take precedence. `nix build .#pot` produces the
-same orchestrator without the bundled tools.
+### Which devenv
+
+A release is two cram apps with one version (`cram.toml`): `pot`, the static
+pot alone, which cram runs in place without bwrap or proot (`relocatable`), and
+`pot-devenv`, devenv with its closure. See
+[ADR 0003](adr/0003-devenv-is-fetched-not-bundled.md).
+
+`src/devenv.rs` chooses the devenv, in this order: `POT_DEVENV`; `devenv` on
+`PATH` when `devenv --version` reports 2.4 or newer; the pot-devenv of this pot
+version at `<data>/slopkit/pot-devenv/<version>/pot-devenv`; otherwise a fetch
+of that file. `up` and `ci` fetch, before the first worktree is written.
+`down` and the "is it still running" check of `clean`, `pull` and `migrate`
+never do. When nothing in this order is there, they take the pot-devenv that
+another pot version fetched: after `pot update` that one started the running
+stack. With no devenv at all, `clean`, `pull` and `migrate` refuse a thread
+in which a stack may have started, because nobody can say whether it still
+runs; an update from a pot that carried its devenv ends there. The sign is
+`run` or `state` in the thread's `.devenv`, or in a directory of
+`.devenv/profiles` when `devenv.yaml` sets a `profile:`. devenv's shell makes
+both before the first process, and an `up` that fails earlier, for example
+because the inputs cannot be locked, leaves neither. They refuse such a thread
+too when devenv fails without an answer. `devenv processes list` exits 1 for a
+stopped stack and for every error, so only its words "No process manager is
+running" mean stopped. A missing PID file does not: devenv writes it only once
+every process is ready. `POT_OFFLINE` forbids the fetch, and the error names the
+address and `pot fetch-devenv --from <file>`.
+
+pot has no download, checksum or signature code. The fetch is one call into
+cram's library, `cram_core::update::offered`, the check a cram app runs on its
+own update: it reads the pointer `<base>/versions/<version>`, follows it once,
+compares the fingerprint and every NAR hash, and requires a signature by one of
+the release's `trusted_keys`. The address and the keys are read from
+`cram.toml` when pot is built; `POT_DEVENV_URL` replaces the address, never the
+keys. cram's client does not use `HTTP_PROXY` or `HTTPS_PROXY`. pot adds three
+things: it refuses another version than its own; it holds a lock on
+`<data>/slopkit/pot-devenv/.lock` so that a second pot waits instead of
+downloading again; and it writes the file under a temporary name, runs it once
+with `--version`, and only then renames it. A file that does not start is an
+error and is removed. So no pot ever runs half a
+download, and no two pots unpack devenv's closure at once, which cram's
+launcher does not guard against.
+
+The fetched file is an executable: cram's launcher in front of devenv's
+closure. pot runs it wherever it would run `devenv`.
 
 pot never invokes `nix`: devenv 2.4 links `libnix` and opens the store in
 process. On a host with `/nix/store` that is the host store. When the host has
-none, cram binds its private store at `/nix/store` with writable state at
-`/nix/var/nix`, so devenv can evaluate and build into it. In that mode cram's
-runtime sets `NIX_REMOTE=local` and `sandbox = false` (`slopkit/cram`,
-`crates/runtime/src/main.rs`); pot sets neither. Builds run unsandboxed, and
-every profile builds into the same store.
+none, the launcher of pot-devenv binds cram's private store at `/nix/store`
+with writable state at `/nix/var/nix`, so devenv can evaluate and build into
+it. In that mode cram's runtime sets `NIX_REMOTE=local` and `sandbox = false`
+(`slopkit/cram`, `crates/runtime/src/main.rs`); pot sets neither. Builds run
+unsandboxed, and every profile builds into the same store. Only devenv and what
+it starts run there: pot itself and the git it calls see the host as it is.
 
 ## Progress and output
 
@@ -501,7 +545,8 @@ machine-readable output clean.
 3. **Subprocess execution** — integration tests run the real git against
    throwaway repos in a temp root, with a private `GIT_CONFIG_GLOBAL`, and a
    fake `devenv` on `POT_DEVENV` that records argv. `pull` tests still use a
-   fake git with fixtures.
+   fake git with fixtures. `tests/devenv.rs` serves a small signed pot-devenv
+   from a local address and a file, and checks the order pot looks in.
 4. **Real end to end** — `tests/e2e.sh`: two throwaway repos and a stack
    repo, real `git` and real `devenv`. It runs two thread roots at once, curls
    every process of both, and runs `pot status`, `pull`, `down`, and `clean`.

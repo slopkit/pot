@@ -1,19 +1,41 @@
-# cram release manifest. `cram build --config cram.toml --app pot` packs the
-# flake output `.#cram` into one self-extracting binary.
+# cram release manifest: two apps of one release, with one version and one tag.
 #
-# `.#cram` holds two things in one `bin` directory: the statically linked musl
-# pot, with git-twig linked in, and devenv. A host needs git 2.38 or newer;
-# devenv 2.4 embeds Nix and cram gives it a writable private store when the
-# host has none. The static
-# pot keeps its own closure independent of the host glibc and libgcc, so a host
-# store that changes underneath the artifact cannot break it with
-# `libgcc_s.so.1: cannot open shared object file`.
+# `pot` is the download: the statically linked musl pot alone (`.#static`), with
+# git-twig linked in. A host needs git 2.38 or newer.
+#
+# `pot-devenv` is devenv for hosts that have none: pot fetches it on the first
+# `pot up` (src/devenv.rs) and checks it as cram checks an update. devenv 2.4
+# embeds Nix, and cram gives it a writable private store when the host has no
+# `/nix`. src/devenv.rs reads this file at build time for the app's address and
+# the keys below, so pot and the release cannot disagree.
+
+[project]
+# The gpg key "SlopKit releases" (group variable CRAM_RELEASE_KEY, `sign_key` in
+# .gitlab-ci.yml). With it listed, an unsigned release fails, and pot refuses a
+# pot-devenv that it did not sign.
+trusted_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKZwtJymGjIX9mj3pAPwIcA/cCK3ieyJ4OrjSKhaAUHW"]
+
 [[app]]
 name = "pot"
 version = "0.7.0"
 domain = "pot.slopkit.dev"
 channels = ["stable"]
-flake = ".#cram"
+flake = ".#static"
 bin = "bin/pot"
+# A static musl binary: run it from the unpacked store with no bwrap or proot,
+# so git and the devenv it starts are not sandboxed or traced by pot's launcher.
+relocatable = true
 # `cram bump pot <part>` rewrites these together with `version` above.
 version_files = ["Cargo.toml", "Cargo.lock"]
+
+[[app]]
+name = "pot-devenv"
+# Always pot's version: pot fetches the pot-devenv of its own version. The
+# `cram:bump` job in .gitlab-ci.yml bumps both, and a unit test compares them.
+version = "0.7.0"
+# Pointers have no app name in their path, so a second app needs its own root
+# beside pot's: public/devenv/.well-known/cram in slopkit/pot-website.
+update_url = "https://pot.slopkit.dev/devenv/.well-known/cram"
+channels = ["stable"]
+flake = ".#devenv"
+bin = "bin/devenv"

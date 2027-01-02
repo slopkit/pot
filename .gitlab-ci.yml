@@ -46,6 +46,9 @@ include:
       website_root: public
       website_token: CRAM_WEBSITE_TOKEN
       push_token: CRAM_PUSH_TOKEN
+      # The group's release key. pot checks the pot-devenv it fetches against
+      # it (`trusted_keys` in cram.toml), and `pot update` checks pot itself.
+      sign_key: CRAM_RELEASE_KEY
   # The docs and help the shared oracle answers questions from (rig `layers/ask`),
   # packed and published with each release.
   - component: $CI_SERVER_FQDN/slopkit/smartass/snapshot@main
@@ -73,9 +76,58 @@ build:
     - ./result/bin/pot --version
     - nix build .#static
     - ./result/bin/pot --version
+    - nix build .#devenv
+    - ./result/bin/devenv --version
     - nix build .#cram
     - ./result/bin/pot --version
     - ./result/bin/devenv --version
+    # The download is the app `pot`, packed as a release packs it. It stays
+    # under 10 MB: devenv is the second app, `pot-devenv`.
+    - !reference [.cram:fetch-tool, script]
+    - '"$CRAM" build --config cram.toml --app pot --runtime "$RUNTIME" --bwrap "$CRAM_BWRAP" --proot "$CRAM_PROOT" -o pot-linux-amd64'
+    - size="$(stat -c %s pot-linux-amd64)"
+    - echo "pot-linux-amd64 is $size bytes"
+    - test "$size" -lt 10000000
+    - ./pot-linux-amd64 --version
+
+# The release has a second app: devenv for hosts without one (`pot-devenv` in
+# cram.toml, fetched by src/devenv.rs). The release component's jobs are for
+# `pot`; these three run the same scripts for `pot-devenv`.
+
+# Its closure in Attic on the default branch, like pot's.
+pot-devenv:cache:
+  extends: cram:cache
+  variables:
+    CRAM_APP: pot-devenv
+
+# `cram:release` for the second app. Its pointers get a root of their own in
+# the website project, served at https://pot.slopkit.dev/devenv/.well-known/cram:
+# a pointer's path has no app name, so pot's root would be overwritten. No exit
+# code is a warning here: without its pointer pot cannot fetch this devenv.
+pot-devenv:release:
+  extends: .cram:job
+  interruptible: false
+  rules:
+    - if: $CI_COMMIT_TAG
+  variables:
+    CRAM_APP: pot-devenv
+    CRAM_WEBSITE_ROOT: public/devenv
+  script:
+    - bash "$CRAM_SCRIPTS/release.sh"
+
+# pot's channel moves only after its devenv is out, so no installed pot looks
+# for a pot-devenv that is not there yet. install.sh needs the order too: it
+# takes the checksum of the newest package whose name contains `pot`.
+cram:release:
+  needs: ["pot-devenv:release"]
+
+# pot fetches the pot-devenv of its own version, so one bump moves both apps:
+# bump.sh commits every tracked file `cram bump` rewrote.
+cram:bump:
+  script:
+    - . "$CRAM_SCRIPTS/fetch-tool.sh"
+    - '"$CRAM" bump --config "$CRAM_CONFIG" pot-devenv "$CRAM_BUMP_PART"'
+    - bash "$CRAM_SCRIPTS/bump.sh"
 
 # Run Protector's check on the Nix runner, as slopkit/cram does: the Execution
 # Shell is substituted from cache.slopkit.dev, which other runners cannot use.

@@ -16,22 +16,49 @@ All notable changes to this project are documented here. The format follows [Kee
 - `pot doctor` and `pot pull` warn when a canonical clone's origin is another
   repository than `pot.toml` names, as after a move to another server, and
   print the command that fixes it.
+- `pot fetch-devenv [--from <file or address>]` fetches the devenv this pot
+  version was tested with ahead of the first `pot up`, or installs one from a
+  downloaded file on a host without network access. `POT_OFFLINE=1` keeps pot
+  from fetching, and `POT_DEVENV_URL` names a mirror.
+- `pot doctor` says which devenv pot runs and where it comes from
+  (`POT_DEVENV`, `PATH`, or fetched by pot), and how to get one when there is
+  none.
 
 ### Changed
 
-- The released `pot` program is 5.9 MB instead of 9.3 MB, and the download
-  0.5 MB smaller: it is built with link-time optimization and without its
-  symbol table. Commands run as fast as before or faster. A panic still names
-  file and line; a `RUST_BACKTRACE=1` trace of a release no longer names
-  functions.
-- The download is 73 MB instead of 117 MB, and the first run unpacks 73 store
-  paths instead of 92. The bundled devenv is the same build as before, without
-  its symbol tables and without four programs that `pot up`, `pot down`,
-  `pot clean` and `pot ci` never start: devenv's own test runner, the
-  `secretspec` command line, `cachix` and `nixd`. devenv still finds `cachix`
-  and `nixd` on `PATH` and never starts the other two; see
-  [Requirements](docs/guide.md#requirements) for what that means for
-  `cachix.push`, `devenv lsp` and scripts that call `secretspec`.
+- The download holds pot alone: 6.4 MB instead of 117 MB. devenv is a second
+  file of each release, `pot-devenv` (71 MB). pot uses `POT_DEVENV`, else a
+  devenv 2.4 or newer on `PATH`, else fetches `pot-devenv` on the first
+  `pot up` and keeps it in `~/.local/share/slopkit/pot-devenv`. It prints one
+  line before the download. A host that has devenv never downloads it, and
+  `pot update` no longer does either; the next `pot up` fetches the devenv of
+  the new version when the host has none. See
+  [devenv](docs/guide.md#devenv).
+- `pot-devenv` holds the same devenv build as before, without its symbol tables
+  and without four programs that `pot up`, `pot down`, `pot clean` and `pot ci`
+  never start: devenv's own test runner, the `secretspec` command line,
+  `cachix` and `nixd`. devenv still finds `cachix` and `nixd` on `PATH` and
+  never starts the other two; see [devenv](docs/guide.md#devenv) for what that
+  means for `cachix.push`, `devenv lsp` and scripts that call `secretspec`.
+- The released `pot` program is 6.9 MB instead of 9.3 MB: it is built with
+  link-time optimization and without its symbol table. Commands run as fast as
+  before or faster. A panic still names file and line; a `RUST_BACKTRACE=1`
+  trace of a release no longer names functions.
+- `pot clean`, `pot pull` and `pot migrate` refuse a thread when the host has no
+  devenv to ask whether its stack still runs and that stack has been started.
+  After an update from 0.7.0 on such a host, run `pot fetch-devenv` first.
+- They also refuse when devenv gives no answer, and print what it said. Until
+  now every failure of `devenv processes list` counted as a stopped stack, so
+  `pot clean` removed a thread whose stack ran under process-compose, or ran
+  while its `devenv.yaml` did not parse. A thread whose stack never started is
+  not refused.
+- A devenv 2.4 or newer on `PATH` now comes before the one pot ships. Until
+  now the bundled devenv always won.
+- pot releases are signed with the SlopKit release key. pot refuses a
+  `pot-devenv` with a missing or foreign signature, and `pot update` refuses
+  such an update of pot.
+- pot and the git it calls run outside cram's sandbox (bwrap or proot); only
+  devenv and what it starts run inside it.
 
 ## [0.7.0] - 2026-12-25
 

@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use crate::argv;
 use crate::clone;
 use crate::config::{is_plain_name, ConfigError, Manifest, WorktreeBackend};
+use crate::devenv;
 use crate::exec::{self, Cmd, Exec, Output, Runner};
 use crate::git;
 use crate::inputs;
@@ -42,9 +43,19 @@ pub fn up(
     exe: &dyn Exec,
 ) -> Result<()> {
     exec::require_git()?;
-    if !dry_run {
-        exec::require_devenv()?;
-    }
+    // Before the first worktree: a host without devenv fetches it now, or
+    // fails now. A dry run downloads nothing and names the devenv a real run
+    // would use.
+    let devenv = if dry_run {
+        match devenv::locate(runner) {
+            devenv::Found::Ready(devenv) => devenv.program,
+            devenv::Found::Missing { .. } => devenv::fetched_path(env!("CARGO_PKG_VERSION"))
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "devenv".to_string()),
+        }
+    } else {
+        devenv::ensure(progress, runner)?
+    };
     let m_in = m;
     let (root, m) = target(m, layout, thread, dry_run, progress, runner)?;
     let plan = plan_for(&m, &root, profile, branch, base, runner)?;
@@ -72,7 +83,6 @@ pub fn up(
         ));
     }
 
-    let devenv = exec::devenv_bin();
     let cmd = Cmd::new(argv::up_argv(&devenv, &plan, &declared)).with_cwd(plan.project_dir.clone());
     progress.phase(total, total, "devenv");
     if dry_run {
@@ -234,9 +244,6 @@ pub(crate) fn materialize(
     let mut materialized: Vec<&Worktree> = Vec::new();
 
     if !dry_run {
-        if devenv_phase {
-            exec::require_devenv()?;
-        }
         require_profile(plan)?;
     }
 

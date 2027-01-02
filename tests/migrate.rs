@@ -293,6 +293,29 @@ fn a_running_thread_is_refused_before_anything_moves() {
 }
 
 #[test]
+fn a_thread_whose_devenv_does_not_answer_is_refused_before_anything_moves() {
+    let stack = Stack::real();
+    let root = stack.root().to_path_buf();
+    legacy(&stack, &root, "dev", &[("rig", stack.clone_dir("rig"))]);
+    let broken = stack.base().join("broken-devenv");
+    helpers::write_program(&broken, b"#!/bin/sh\necho 'no space left' >&2\nexit 1\n");
+
+    let out = stack
+        .pot(&["migrate"])
+        .env("POT_DEVENV", &broken)
+        .output()
+        .expect("run pot");
+
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("cannot tell whether thread 'dev' is still running"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(root.join("threads/dev/rig").is_dir());
+}
+
+#[test]
 fn an_existing_target_is_refused_before_anything_moves() {
     let stack = Stack::real();
     let root = stack.root().to_path_buf();

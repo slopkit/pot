@@ -88,11 +88,8 @@ impl World {
             );
             stack.git(&clone, &["fetch", "-q", "origin"]);
         }
-        let pile = stack.write("fake-pile", PILE);
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&pile, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-        }
+        let pile = stack.base().join("fake-pile");
+        helpers::write_program(&pile, PILE.as_bytes());
         let view = stack.write(
             "view.json",
             &format!(

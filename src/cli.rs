@@ -171,9 +171,9 @@ pub enum Command {
     },
     /// Check this host and stack before the first `pot up`
     ///
-    /// Read-only. Checks pot.toml, git 2.38 or newer, devenv 2.4 or newer, profile
-    /// directories, and canonical clones. Names the command that fixes each
-    /// failure.
+    /// Read-only. Checks pot.toml, git 2.38 or newer, which devenv `pot up`
+    /// runs (2.4 or newer) and where it comes from, profile directories, and
+    /// canonical clones. Names the command that fixes each failure.
     Doctor {
         /// Emit one JSON report instead of the aligned lines
         #[arg(long)]
@@ -211,6 +211,22 @@ pub enum Command {
     },
     /// List profiles and threads, with each thread's checkout
     Ls,
+    /// Fetch the devenv this pot version was tested with
+    ///
+    /// pot runs `POT_DEVENV`, else a devenv 2.4 or newer on PATH, else the one
+    /// it fetched, and fetches that one on the first `pot up` that needs it.
+    /// This command does it ahead of time, and needs no pot.toml. The
+    /// download is checked like an update of pot itself: its checksums and the
+    /// signature of the release key. Prints the path of the fetched devenv.
+    /// `POT_OFFLINE=1` forbids every fetch from an address, this one too.
+    #[command(name = "fetch-devenv")]
+    FetchDevenv {
+        /// A downloaded `pot-devenv-linux-amd64` with its `.sig` beside it,
+        /// for a host without network, or the address of a mirror. Default:
+        /// the release's address, or `POT_DEVENV_URL`
+        #[arg(long)]
+        from: Option<String>,
+    },
     /// Show or change anonymous command telemetry
     ///
     /// pot sends one event per command: an anonymous installation ID, the

@@ -12,7 +12,7 @@ A task is a thread: one branch in every repo, in its own checkout of the stack. 
 
 ## Install
 
-Requires Linux x86_64 or WSL2, Git 2.38 or newer, and `curl`. The release carries devenv.
+Requires Linux x86_64 or WSL2, Git 2.38 or newer, and `curl`.
 
 ```console
 $ curl -fsSL https://pot.slopkit.dev/install.sh | sh
@@ -20,7 +20,9 @@ $ pot --version
 pot 0.7.0
 ```
 
-The script installs the newest stable release to `~/.local/bin/pot`. `pot update` replaces it with a later release.
+The script installs the newest stable release to `~/.local/bin/pot`, a 6 MB download. `pot update` replaces it with a later release.
+
+pot starts your stack with [devenv](https://devenv.sh) 2.4 or newer and uses the one on your `PATH`. On a host without one, the first `pot up` fetches the devenv that release was tested with, about 71 MB, once per pot version. pot checks the download against the release's signature and keeps it in `~/.local/share/slopkit/pot-devenv`. `pot fetch-devenv` does that ahead of time, and `POT_OFFLINE=1` forbids it.
 
 ## Run the demo stack
 

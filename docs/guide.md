@@ -16,7 +16,7 @@ Why it exists: [Working with multiple repositories, the easy way](https://wito.d
 $ curl -fsSL https://pot.slopkit.dev/install.sh | sh
 ```
 
-The installer puts the newest stable release on `PATH`. The release is Linux x86_64 (or WSL2) and carries devenv, so you only need Git 2.38 or newer, curl, and network access. [pot.slopkit.dev/start](https://pot.slopkit.dev/start/) walks through a demo stack: a Rust API and an Astro app started from one manifest.
+The installer puts the newest stable release on `PATH`. The release is Linux x86_64 (or WSL2), a 6 MB download, and needs Git 2.38 or newer and curl. It uses the devenv on your `PATH` and fetches one on the first `pot up` when there is none; see [devenv](#devenv). [pot.slopkit.dev/start](https://pot.slopkit.dev/start/) walks through a demo stack: a Rust API and an Astro app started from one manifest.
 
 pot works best on a copy-on-write filesystem such as btrfs or XFS. With `copy_ignored_from` set, a new thread's `node_modules` and build caches are copied as reflinks there, so it starts warm and costs almost no extra disk. On ext4 the same copy is a full copy.
 
@@ -170,6 +170,7 @@ A thread can have repos on both servers. Its branch has the same name everywhere
 | `pot doctor [--json]` | Check the host and stack layout. `--json` emits the report. |
 | `pot ci <profile>` | Run `devenv test` in the profile directory against canonical refs, with no thread overrides. |
 | `pot ls` | List profiles and threads, with each thread's checkout. |
+| `pot fetch-devenv [--from <file or address>]` | Fetch the devenv this pot version was tested with, ahead of the first `pot up`, and print its path. Needs no `pot.toml`. See [devenv](#devenv). |
 | `pot migrate [--keep <thread>] [--dry-run]` | Move threads from the old `threads/<thread>` layout into their own checkouts, keeping branches, commits, uncommitted changes, and `.devenv/state`. |
 | `pot analytics [on\|off]` | Print or change anonymous command telemetry, kept in `$XDG_CONFIG_HOME/pot/analytics.toml`. `DO_NOT_TRACK=1` or `SLOPKIT_ANALYTICS=off` also turn it off. See the README's Telemetry section for what is sent. |
 
@@ -201,41 +202,70 @@ Both threads use the same profile but have separate checkouts, so each has its o
 
 - `git` 2.38 or newer (`pot clean` and `pot status` use `git merge-tree --write-tree`)
 - Linux or WSL2. macOS should work but is untested. Native Windows is not supported; run pot inside WSL2, with the stack on the Linux filesystem rather than under `/mnt/c`.
+- devenv 2.4 or newer. pot uses yours, or fetches one; see [devenv](#devenv).
 - `pile`, only for `pot new --pile`, `pot open` and `pot status --landing`. It is not in the released artifact.
-- The released `pot` artifact carries everything else. A `pot` built with `nix build .#pot` needs devenv 2.4 or newer on `PATH`.
 
-The released `pot` artifact is a cram binary that carries `pot` (with git-twig linked in) and devenv 2.4 or newer. Install it on `PATH`; `pot` puts the bundled tools in front of your own, so no separate `nix profile add` is needed.
+The released `pot` artifact is a cram binary that carries `pot` alone (with git-twig linked in), about 6 MB. It runs pot directly, without a sandbox.
 
-The bundled devenv is the one from nixpkgs with what pot's commands run: `devenv` itself and `devenv-proxy` (for `process.proxy.enable`). Three tools that nixpkgs puts beside it are not in the artifact:
+`pot doctor` checks these tools and the git version, which devenv pot runs and where it comes from, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
+
+### devenv
+
+pot starts a stack with devenv 2.4 or newer. It takes the first of:
+
+1. `POT_DEVENV`, the path of a devenv executable.
+2. `devenv` on `PATH`, when `devenv --version` says 2.4 or newer. An older one is passed over.
+3. The devenv pot fetched for this pot version: `~/.local/share/slopkit/pot-devenv/<version>/pot-devenv` (below `$XDG_DATA_HOME` when that is set).
+4. Otherwise `pot up` and `pot ci` fetch that devenv first. pot prints one line with the address and the size, about 71 MB, unpacks it and runs it. `pot down`, `pot clean`, `pot pull` and `pot migrate` never fetch.
+
+The fetched devenv is the second app of each pot release, `pot-devenv`: the devenv that release was tested with, in one file with everything it needs. pot fetches the one with its own version, so after `pot update` the next `pot up` fetches again and removes the older one. Until then `pot down`, `pot clean`, `pot pull` and `pot migrate` use the older one to stop a running stack or to see that one runs. When there is no devenv at all, the last three refuse a thread whose stack has been started, because pot cannot tell whether it still runs. That happens once after an update from pot 0.7.0 or older, which carried devenv inside: run `pot fetch-devenv`, then the command again. They also refuse when devenv fails instead of answering, for example because the thread's `devenv.yaml` does not parse or its processes run under process-compose. The error prints what devenv said and what to do: under process-compose, `pot down` and then the command again; otherwise repair what devenv reports first, because `pot down` needs the same devenv. A thread whose stack never started, for example because its inputs could not be locked, is not refused. The download is checked the way `pot update` checks pot: its checksums, and the signature of the release key that pot was built with. A file that fails a check, or does not start, is not kept.
+
+The fetched devenv is the one from nixpkgs with what pot's commands run: `devenv` itself and `devenv-proxy` (for `process.proxy.enable`). Three tools that nixpkgs puts beside it are not in it:
 
 - `cachix`, which devenv starts only for `cachix.push`. devenv takes it from `PATH`. Without one there, it gets the profile's `cachix.package` (about 190 MB unpacked) and uses that, in the version of the profile's nixpkgs. A CI job that pushes from a fresh store does so on every run, so put `cachix` on `PATH` there. Caches named in `cachix.pull` need no program.
 - `nixd`, which only `devenv lsp` starts, from `PATH`. pot does not run it. Without one, `devenv lsp` ends with `nixd not found in PATH`.
 - the `secretspec` command line. devenv reads secrets with the secretspec library it links and never starts the program. A process or script that calls `secretspec` itself needs `pkgs.secretspec` in the profile's `packages`.
 
-devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` it uses that store; without one, the artifact gives devenv a writable private store under `~/.local/share/cram`. A source build (`nix build .#pot`) uses the `devenv` on `PATH` and therefore needs the Nix store that installation uses.
+devenv 2.4 embeds Nix (`libnix`) and opens the store in process, so no `nix` executable is needed. On a host with `/nix/store` the fetched devenv uses that store; without one, it gets a writable private store under `~/.local/share/cram`. A devenv from your `PATH` uses the Nix store that installation uses.
 
-`pot doctor` checks these tools and the git version, the manifest, profile directories, and the repo clones it expects. It prints the command that fixes each failure.
+```console
+$ pot fetch-devenv          # fetch now instead of on the first `pot up`
+$ pot doctor                # the `devenv` line names the one in use
+```
+
+For a host without network access, or one that reaches the network only through a proxy (pot's fetch does not use `HTTP_PROXY` or `HTTPS_PROXY`):
+
+- `POT_OFFLINE=1` keeps pot from fetching. `pot up` then stops before it writes anything and names the address below.
+- On a machine with network access, or with `curl` through the proxy, download the file that `https://pot.slopkit.dev/devenv/.well-known/cram/versions/<pot version>` names, and the same address with `.sig` at the end. Copy both to the host, side by side, and run `pot fetch-devenv --from <file>`. pot checks them as it checks a download.
+- `POT_DEVENV_URL` replaces the address pot fetches from, for a mirror with the same layout. The signature is still checked against the release key.
 
 ## Build
 
 From a checkout, with Nix installed:
 
 ```console
-$ nix build .#pot              # pot only; uses devenv from PATH
-$ nix build .#cram             # the release bundle: pot + devenv
+$ nix build .#pot              # pot, linked against glibc
+$ nix build .#static           # the static pot a release packs
+$ nix build .#devenv           # the devenv a release packs as pot-devenv
 $ ./result/bin/pot --version
 pot 0.7.0
 ```
 
-CI packs `.#cram` with `cram` (see `cram.toml`). The artifact needs `git`; it carries the rest.
+A release packs two apps with `cram` (see `cram.toml`): `pot` from `.#static`, and `pot-devenv` from `.#devenv`. `.#cram` still builds both in one tree, as the download was until 0.7.0; no release packs it. The `build` job packs `pot` as a release does and fails when the file reaches 10 MB.
 
 Building with cargo outside Nix needs Rust 1.99 or newer; `rust-toolchain.toml` pins 1.99.1. `nix develop` provides a Rust that meets that minimum, plus `curl`, `jq`, and `git`, but not `devenv`. `bash tests/e2e.sh` needs `git`, `devenv`, and `curl` on `PATH` and exits 0 with `skip: missing from PATH: devenv` without them; `devenv shell` has all three. `cargo test --locked` runs the suite in either shell, and from `devenv shell` `bash tests/e2e.sh` runs the end-to-end script against real `git` and `devenv`.
 
 ### Releasing
 
-A release tag looks like `pot-v0.5.0`. Its version must match `cram.toml`, `Cargo.toml` and `Cargo.lock`; `cram:release` runs `cram version check` before it builds, so a tag whose version disagrees fails.
+A release tag looks like `pot-v0.5.0`. Its version must match both apps in `cram.toml`, `Cargo.toml` and `Cargo.lock`; the release jobs run `cram version check` before they build, so a tag whose version disagrees fails.
 
-To cut a release, run a pipeline on `main` with the variable `CRAM_BUMP_PART` set to `patch`, `minor` or `major`, then play the manual `cram:bump` job. It runs `cram bump`, commits `cram.toml`, `Cargo.toml` and `Cargo.lock`, tags `pot-vX.Y.Z` and pushes both with `CRAM_PUSH_TOKEN`; the tag pipeline builds and publishes the artifact. Write the `CHANGELOG.md` entry before the bump.
+To cut a release, run a pipeline on `main` with the variable `CRAM_BUMP_PART` set to `patch`, `minor` or `major`, then play the manual `cram:bump` job. It runs `cram bump` for `pot-devenv` and for `pot`, commits `cram.toml`, `Cargo.toml` and `Cargo.lock`, tags `pot-vX.Y.Z` and pushes both with `CRAM_PUSH_TOKEN`. Write the `CHANGELOG.md` entry before the bump.
+
+The tag pipeline publishes `pot-devenv` first (`pot-devenv:release`) and then `pot` (`cram:release`), so a pot that people can install always finds its devenv. Both are signed with the group's release key, `CRAM_RELEASE_KEY`, whose public half is `trusted_keys` in `cram.toml`; the variable is protected, which is why release tags are. `pot-devenv` has its own pointers in `slopkit/pot-website`, below `public/devenv/.well-known/cram`.
+
+Releases up to 0.7.0 have no signature, and a pot from a signed release refuses an update without one. So `cram:promote` back to 0.7.0 does not reach it. The ways back are a new signed release, `pot update --version 0.7.0 --skip-signature`, or the install script, which checks a checksum and no signature.
+
+When `devenvForPot` in `flake.nix` changes, pack `pot-devenv` and put its size into `DOWNLOAD_MB` in `src/devenv.rs`: it is the size pot announces before a fetch.
 
 ## Documentation
 

@@ -75,7 +75,9 @@
           }
         );
 
-        # The devenv that ships with pot: nixpkgs' devenv, the same build, with
+        # The devenv a pot release ships and is tested with. cram.toml packs
+        # it as the app `pot-devenv`, which pot fetches on a host without
+        # devenv (src/devenv.rs). It is nixpkgs' devenv, the same build, with
         # only what `pot up`, `pot down`, `pot clean` and `pot ci` reach. Left
         # out:
         #   - devenv-run-tests, the harness for devenv's own tests, and the
@@ -86,7 +88,7 @@
         #   - nixd, which only `devenv lsp` runs: devenv takes it from PATH.
         # devenv-proxy stays: `process.proxy.enable` needs it beside devenv.
         # Both programs lose their symbol tables, which nixpkgs keeps. The
-        # download went from 117 to 73 MB and from 92 to 73 store paths.
+        # download went from 114 to 71 MB and from 90 to 71 store paths.
         devenvForPot =
           pkgs.runCommand "devenv-${pkgs.devenv.version}"
             {
@@ -140,10 +142,9 @@
               fi
             '';
 
-        # `cram build` packs this directory tree: the static pot, plus the
-        # tools pot executes (git-twig is linked into pot as a crate). A host
-        # needs git; the artifact carries the rest. One `bin` directory keeps
-        # every binary on the PATH cram builds for the app.
+        # pot and devenv in one tree, as the download was until 0.7.0.
+        # cram.toml no longer packs it: `.#static` is the `pot` app and
+        # `.#devenv` the `pot-devenv` app.
         cramEnv = pkgs.buildEnv {
           name = "pot-${version}-cram";
           pathsToLink = [ "/bin" ];
@@ -160,8 +161,10 @@
       {
         packages.default = pot;
         packages.pot = pot;
-        # `cram.toml` packs this output: one self-contained Linux binary.
+        # `cram.toml` packs these two outputs, each into one self-contained
+        # Linux binary: the app `pot` and the app `pot-devenv`.
         packages.static = potStatic;
+        packages.devenv = devenvForPot;
         packages.cram = cramEnv;
 
         devShells.default = pkgs.mkShell {

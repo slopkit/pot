@@ -8,6 +8,7 @@ use anyhow::Result;
 use crate::argv;
 use crate::clone;
 use crate::config::Manifest;
+use crate::devenv;
 use crate::exec::{self, Cmd, Exec, Runner};
 use crate::progress::Progress;
 
@@ -21,10 +22,8 @@ pub fn ci(
     exe: &dyn Exec,
 ) -> Result<()> {
     let resolved = m.profile(profile)?;
-    let devenv = exec::devenv_bin();
-
     clone::ensure_profile(m, profile, progress, runner, false)?;
-    exec::require_devenv()?;
+    let devenv = devenv::ensure(progress, runner)?;
 
     let cmd = exec::non_interactive(
         Cmd::new(argv::test_argv(&devenv)).with_cwd(resolved.devenv_dir.clone()),

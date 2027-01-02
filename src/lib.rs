@@ -4,6 +4,7 @@ pub mod clean;
 pub mod cli;
 pub mod clone;
 pub mod config;
+pub mod devenv;
 pub mod doctor;
 pub mod down;
 pub mod exec;

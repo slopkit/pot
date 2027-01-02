@@ -55,6 +55,9 @@ fn run(args: Args) -> Result<()> {
     let progress = Progress::new(args.quiet);
     let runner = pot::exec::SystemRunner;
     let exe = pot::exec::SystemExec;
+    if let Command::FetchDevenv { from } = &args.command {
+        return pot::devenv::fetch_command(from.as_deref(), &progress, &runner);
+    }
     let (m, layout) = stack(&progress)?;
     // Every command that works on threads needs the new layout; `migrate`
     // makes it, and `doctor`, `clone` and `ci` do not read threads.
@@ -162,7 +165,7 @@ fn run(args: Args) -> Result<()> {
         Command::Doctor { json } => pot::doctor::doctor(&m, &layout, json, &runner),
         Command::Ci { profile } => pot::ci::ci(&m, &profile, &progress, &runner, &exe),
         Command::Ls => pot::ls::ls(&m, &layout),
-        Command::Twig { .. } | Command::Analytics { .. } => {
+        Command::Twig { .. } | Command::Analytics { .. } | Command::FetchDevenv { .. } => {
             unreachable!("handled before the manifest loads")
         }
     }

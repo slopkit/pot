@@ -606,13 +606,26 @@ fn manifest_profiles(text: &str) -> Vec<String> {
 
 fn write_script(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    fs::write(&path, SCRIPT).expect("write fake script");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
+    write_program(&path, SCRIPT.as_bytes());
     path
+}
+
+/// Write an executable that a test runs next. A child process writes it: were
+/// it this process, a child that another test's thread is just starting would
+/// hold a copy of the open file, and Linux runs no file that is open for
+/// writing (`Text file busy`).
+pub fn write_program(path: &Path, contents: &[u8]) {
+    use std::io::Write;
+    let mut child = Command::new("sh")
+        .args(["-c", "cat >\"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("run sh");
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(contents).expect("write program");
+    drop(stdin);
+    assert!(child.wait().expect("wait for sh").success());
 }
 
 /// Copy a file or a directory tree.

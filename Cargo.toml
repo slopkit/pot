@@ -10,6 +10,9 @@ readme = "README.md"
 
 [dependencies]
 anyhow = "1"
+# Fetches and checks the pot-devenv artifact the way a cram app checks its own
+# update (`update::offered`): pot has no download, checksum or signature code.
+cram-core = { git = "https://gitlab.techtailors.net/slopkit/cram.git", tag = "0.3.0" }
 clap = { version = "4", features = ["derive"] }
 git-twig = "=0.6.0"
 ignore = "0.4"
@@ -21,6 +24,9 @@ slopkit-analytics = { git = "https://gitlab.techtailors.net/slopkit/analytics-rs
 
 [dev-dependencies]
 tempfile = "3"
+# The tests build and sign a small pot-devenv artifact with a key of their own.
+ssh-key = { version = "0.7", default-features = false, features = ["ed25519", "std"] }
+zip = { version = "9", default-features = false }
 
 # git-twig 0.6.0 does not compile for musl; see vendor/git-twig/POT-PATCH.md.
 [patch.crates-io]

@@ -11,8 +11,19 @@ pub const WRITE_KEY: &str = "sk_6740c26539eaf391f80516df050c67942dfa337077a076b1
 /// Every command path pot records. `__twig` is internal and `analytics`
 /// never records.
 pub const KNOWN_PATHS: &[&str] = &[
-    "up", "new", "migrate", "down", "status", "clean", "clone", "pull", "doctor", "ci", "ls",
+    "up",
+    "new",
+    "migrate",
+    "down",
+    "status",
+    "clean",
+    "clone",
+    "pull",
+    "doctor",
+    "ci",
+    "ls",
     "open",
+    "fetch-devenv",
 ];
 
 /// pot's telemetry settings.
