@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format follows [Kee
   repository than `pot.toml` names, as after a move to another server, and
   print the command that fixes it.
 
+### Changed
+
+- The released `pot` program is 5.9 MB instead of 9.3 MB, and the download
+  0.5 MB smaller: it is built with link-time optimization and without its
+  symbol table. Commands run as fast as before or faster. A panic still names
+  file and line; a `RUST_BACKTRACE=1` trace of a release no longer names
+  functions.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added

@@ -32,3 +32,14 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The released pot is one static binary inside a download. One codegen unit and
+# link-time optimization across all crates drop what no command reaches: the
+# stripped program went from 7,239,816 to 5,923,776 bytes, and every command
+# runs fewer instructions (`pot --version` 20% fewer, `pot status` 1%).
+# Panics still unwind (`panic = "abort"` would save another 606,208 bytes):
+# git-twig turns a worker's panic into an error and kills its `git cat-file`
+# child in a Drop, and a panic while sending telemetry must not end the command.
+[profile.release]
+lto = "fat"
+codegen-units = 1
