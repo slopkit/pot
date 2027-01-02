@@ -75,6 +75,71 @@
           }
         );
 
+        # The devenv that ships with pot: nixpkgs' devenv, the same build, with
+        # only what `pot up`, `pot down`, `pot clean` and `pot ci` reach. Left
+        # out:
+        #   - devenv-run-tests, the harness for devenv's own tests, and the
+        #     secretspec command line (devenv links secretspec as a crate):
+        #     devenv starts neither;
+        #   - cachix, which only `cachix.push` runs: devenv takes it from PATH,
+        #     or builds the profile's `cachix.package`;
+        #   - nixd, which only `devenv lsp` runs: devenv takes it from PATH.
+        # devenv-proxy stays: `process.proxy.enable` needs it beside devenv.
+        # Both programs lose their symbol tables, which nixpkgs keeps. The
+        # download went from 117 to 73 MB and from 92 to 73 store paths.
+        devenvForPot =
+          pkgs.runCommand "devenv-${pkgs.devenv.version}"
+            {
+              nativeBuildInputs = [
+                pkgs.binutils
+                pkgs.makeBinaryWrapper
+              ];
+              meta = {
+                inherit (pkgs.devenv.meta) description homepage license;
+                mainProgram = "devenv";
+              };
+            }
+            ''
+              # A program that a later devenv adds is a decision, not a default.
+              for program in ${pkgs.devenv}/* ${pkgs.devenv}/bin/* ${pkgs.devenv}/bin/.*-wrapped; do
+                case ''${program##*/} in
+                  bin | share) ;;
+                  devenv | .devenv-wrapped | devenv-proxy) ;;
+                  devenv-run-tests | .devenv-run-tests-wrapped | secretspec) ;;
+                  *)
+                    echo "devenvForPot: nixpkgs' devenv has a new program, ''${program##*/}: ship it or leave it out" >&2
+                    exit 1
+                    ;;
+                esac
+              done
+              mkdir -p $out/bin
+              for program in .devenv-wrapped devenv-proxy; do
+                install -m 755 ${pkgs.devenv}/bin/$program $out/bin/$program
+                strip --strip-all $out/bin/$program
+              done
+              # As nixpkgs wraps it, without cachix and nixd on PATH.
+              makeBinaryWrapper $out/bin/.devenv-wrapped $out/bin/devenv \
+                --inherit-argv0 \
+                --prefix PATH : $out/bin ${
+                  pkgs.lib.optionalString (
+                    pkgs.glibcLocalesUtf8 != null
+                  ) "--set-default LOCALE_ARCHIVE ${pkgs.glibcLocalesUtf8}/lib/locale/locale-archive"
+                }
+              # nixpkgs also adds helpers through its wrapper: cachix and nixd
+              # came that way. makeBinaryWrapper keeps its arguments as text in
+              # the program, so stop when nixpkgs' differ in anything else.
+              arguments() {
+                strings "$1/bin/devenv" | sed -n '/^makeCWrapper /,/[^\]$/p' | sed "s|$1|devenv|g"
+              }
+              ours=$(arguments $out)
+              theirs=$(arguments ${pkgs.devenv} | sed -E 's#:/nix/store/[a-z0-9]{32}-(cachix|nixd)-[^:/]*/bin##g')
+              if [ -z "$ours" ] || [ "$ours" != "$theirs" ]; then
+                echo "devenvForPot: nixpkgs wraps devenv in another way now: ship what it adds or leave it out" >&2
+                printf 'nixpkgs, without cachix and nixd:\n%s\nhere:\n%s\n' "$theirs" "$ours" >&2
+                exit 1
+              fi
+            '';
+
         # `cram build` packs this directory tree: the static pot, plus the
         # tools pot executes (git-twig is linked into pot as a crate). A host
         # needs git; the artifact carries the rest. One `bin` directory keeps
@@ -84,7 +149,7 @@
           pathsToLink = [ "/bin" ];
           paths = [
             potStatic
-            pkgs.devenv
+            devenvForPot
           ];
           meta = {
             description = "pot and devenv in one self-extracting binary";
